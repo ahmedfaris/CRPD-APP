@@ -31,12 +31,17 @@ export function LoginView() {
     cancelPendingLogin, 
     pendingUser, 
     pending2FASecret, 
-    isFirstTime2FA
+    isFirstTime2FA,
+    savedAccounts,
+    switchAccount
   } = useAuth();
+  // Accounts still signed in on this device (e.g. after "Add another account"): go back to one.
+  const signedInAccounts = savedAccounts.filter(a => a.token);
+  const [switchingUid, setSwitchingUid] = useState('');
   const { t, language, toggleLanguage, dir } = useLanguage();
 
-  // Step 1 Form
-  const [email, setEmail] = useState('');
+  // Step 1 Form (prefilled when signing an account in again from the account menu)
+  const [email, setEmail] = useState(() => { try { return sessionStorage.getItem('login_email_hint') || ''; } catch { return ''; } });
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
   const [loginError, setLoginError] = useState<string | null>(null);
@@ -240,6 +245,8 @@ export function LoginView() {
                   <label className="block font-medium text-slate-300 mb-1.5 text-sm">{t('auth.emailOrUser')}</label>
                   <input
                     type="text"
+                    id="login-email"
+                    aria-label={t('auth.emailOrUser')}
                     required
                     autoComplete="off"
                     value={email}
@@ -290,6 +297,26 @@ export function LoginView() {
                 <ShieldAlert className="w-3.5 h-3.5 text-amber-400 shrink-0 mx-1" />
                 <span>{t('auth.lockoutWarning')}</span>
               </div>
+
+              {signedInAccounts.length > 0 && (
+                <div className="pt-3 border-t border-slate-800 space-y-2" data-testid="login-saved-accounts">
+                  <p className="text-xs font-bold text-slate-300">{language === 'ar' ? 'أو تابع بحساب مسجَّل الدخول على هذا الجهاز:' : 'Or continue with an account signed in on this device:'}</p>
+                  {signedInAccounts.map(a => (
+                    <button key={a.uid} type="button" disabled={!!switchingUid}
+                      onClick={async () => { setSwitchingUid(a.uid); const r = await switchAccount(a.uid); if (!r.success) { setSwitchingUid(''); setEmail(a.email); } }}
+                      className="w-full flex items-center gap-3 p-2.5 rounded-xl bg-slate-800/80 hover:bg-slate-700 border border-slate-700 text-start transition focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-400">
+                      <span className={`w-8 h-8 rounded-lg flex items-center justify-center text-xs font-bold shrink-0 bg-blue-700 text-white`} aria-hidden="true">
+                        {a.fullName.split(/\s+/).filter(Boolean).map(n => n[0]).join('').slice(0, 2).toUpperCase()}
+                      </span>
+                      <span className="min-w-0">
+                        <span className="block text-sm font-bold text-white truncate">{a.fullName}</span>
+                        <span className="block text-xs text-slate-400 truncate" dir="ltr">{a.email}</span>
+                      </span>
+                      {switchingUid === a.uid && <Loader2 className="w-4 h-4 animate-spin ms-auto" aria-hidden="true" />}
+                    </button>
+                  ))}
+                </div>
+              )}
             </form>
           ) : (
             /* STEP 2: 2-FACTOR AUTHENTICATION (AUTHENTICATOR APP) */

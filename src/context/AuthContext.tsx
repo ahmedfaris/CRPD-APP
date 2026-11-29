@@ -5,6 +5,7 @@ import { logger } from '../utils/logger';
 import { verifyTOTPWithTolerance } from '../utils/totp';
 import { apiFetch, safeParseJson, SessionInvalidationEventDetail } from '../utils/api';
 import { SessionSecurityModal, SessionSecurityAlert } from '../components/SessionSecurityModal';
+import { SelfPasswordChangeModal } from '../components/SelfPasswordChangeModal';
 
 export const IDLE_TIMEOUT_DURATION_MS = 15 * 60 * 1000; // 15 minutes
 export const IDLE_WARNING_THRESHOLD_MS = 13 * 60 * 1000; // 13 minutes (2 min warning)
@@ -46,8 +47,17 @@ interface AuthContextType {
   isFirstTime2FA: boolean;
   
   logout: (reason?: string) => Promise<void>;
-  changePassword: (newPassword: string, currentPassword?: string) => Promise<{ success: boolean; error?: string }>;
-  switchUser: (userId: string) => void;
+  changePassword: (newPassword: string, currentPassword?: string, otp?: { code: string; setupToken?: string }) => Promise<{ success: boolean; error?: string; code?: string }>;
+  /** Accounts that signed in on this browser (switchable from the profile menu). */
+  savedAccounts: SavedAccount[];
+  switchAccount: (uid: string) => Promise<{ success: boolean; needsLogin?: boolean; error?: string }>;
+  addAccount: (email?: string) => void;
+  forgetAccount: (uid: string) => void;
+  logoutAll: () => Promise<void>;
+  /** Self-service password change (current password + OTP) dialog. */
+  passwordDialogOpen: boolean;
+  openPasswordDialog: () => void;
+  closePasswordDialog: () => void;
   resetUser2FA: (userId: string) => void;
   adminCreateUser: (data: any) => Promise<{ success: boolean; error?: string }>;
   adminDeleteUser: (userId: string) => Promise<{ success: boolean; error?: string }>;
@@ -60,11 +70,52 @@ interface AuthContextType {
   refreshRoles: () => Promise<void>;
 }
 
+export interface SavedAccount {
+  uid: string;
+  email: string;
+  fullName: string;
+  role?: string;
+  avatarColor?: string;
+  /** Session token, or null when that account's session ended and it needs to sign in again. */
+  token: string | null;
+}
+const ACCOUNTS_KEY = 'saved_accounts_v1';
+const LOGIN_HINT_KEY = 'login_email_hint';
+function readAccounts(): SavedAccount[] {
+  try {
+    const v = JSON.parse(localStorage.getItem(ACCOUNTS_KEY) || '[]');
+    return Array.isArray(v) ? v.filter(a => a && a.uid && a.email) : [];
+  } catch { return []; }
+}
+function writeAccounts(list: SavedAccount[]) {
+  try { localStorage.setItem(ACCOUNTS_KEY, JSON.stringify(list.slice(0, 8))); } catch { /* storage unavailable */ }
+}
+
 const AuthContext = createContext<AuthContextType | undefined>(undefined);
 
 export function AuthProvider({ children }: { children: ReactNode }) {
   const [currentUser, setCurrentUser] = useState<ApplicationUser | null>(null);
   const [users, setUsers] = useState<ApplicationUser[]>(INITIAL_USERS);
+  const [savedAccounts, setSavedAccounts] = useState<SavedAccount[]>(readAccounts);
+  const [passwordDialogOpen, setPasswordDialogOpen] = useState(false);
+
+  /** Remember (or refresh) an account that signed in on this browser, with its session token. */
+  const rememberAccount = (u: any, token: string | null) => {
+    if (!u?.uid || !u?.email) return;
+    const list = readAccounts().filter(a => a.uid !== String(u.uid));
+    const entry: SavedAccount = {
+      uid: String(u.uid), email: String(u.email), fullName: String(u.fullName || u.email),
+      role: u.role, avatarColor: u.avatarColor, token,
+    };
+    const next = [entry, ...list];
+    writeAccounts(next);
+    setSavedAccounts(next);
+  };
+  const updateAccounts = (fn: (list: SavedAccount[]) => SavedAccount[]) => {
+    const next = fn(readAccounts());
+    writeAccounts(next);
+    setSavedAccounts(next);
+  };
 
   // Security Alert Modal State
   const [securityModal, setSecurityModal] = useState<{
@@ -148,6 +199,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
           if (res.ok) {
             const data = await res.json();
             if (data.data) {
+              rememberAccount(data.data, token);
               setCurrentUser(data.data as ApplicationUser);
               lastActivityRef.current = Date.now();
               return;
@@ -279,6 +331,10 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     // Check if there was actually an active logged-in user session
     const wasLoggedIn = Boolean(currentUserRef.current);
 
+    // This account's session ended: keep it in the account list, but it must sign in again.
+    const endedUid = currentUserRef.current?.uid;
+    if (endedUid) updateAccounts(list => list.map(a => (a.uid === String(endedUid) ? { ...a, token: null } : a)));
+
     // Clear local storage and current user
     localStorage.removeItem('auth_token');
     localStorage.removeItem('active_user_id');
@@ -362,7 +418,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       // Store JWT in local storage for fallback authorization header
       if (data.token) {
         localStorage.setItem('auth_token', data.token);
+        rememberAccount(data.user, data.token);
       }
+      try { sessionStorage.removeItem(LOGIN_HINT_KEY); } catch { /* ignore */ }
       lastActivityRef.current = Date.now();
       setCurrentUser(data.user);
       return { success: true };
@@ -405,7 +463,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       // Store authenticated session
       if (data.token) {
         localStorage.setItem('auth_token', data.token);
+        rememberAccount(data.user || pendingUser, data.token);
       }
+      try { sessionStorage.removeItem(LOGIN_HINT_KEY); } catch { /* ignore */ }
 
       twoFactorChallengeRef.current = null;
       lastActivityRef.current = Date.now();
@@ -468,6 +528,17 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       // 1. Explicitly inform server to destroy session record and clear HttpOnly cookie
       await apiFetch('/api/auth/logout', { method: 'POST', skipSessionInvalidationEvent: true } as any).catch(() => {});
 
+      // This account leaves the list; continue with another account still signed in here.
+      const leavingUid = currentUserRef.current?.uid;
+      const remaining = readAccounts().filter(a => a.uid !== String(leavingUid || ''));
+      writeAccounts(remaining);
+      setSavedAccounts(remaining);
+      const next = remaining.find(a => a.token);
+      if (next && reason !== 'LogoutAll') {
+        const r = await switchAccount(next.uid);
+        if (r.success) return;
+      }
+
       // 2. Clear client storage
       localStorage.removeItem('auth_token');
       localStorage.removeItem('active_user_id');
@@ -494,21 +565,23 @@ export function AuthProvider({ children }: { children: ReactNode }) {
    * Change password: sends request to server, which invalidates all active sessions
    * and creates a fresh session for this device.
    */
-  const changePassword = async (newPassword: string, currentPassword?: string): Promise<{ success: boolean; error?: string }> => {
+  const changePassword = async (newPassword: string, currentPassword?: string, otp?: { code: string; setupToken?: string }): Promise<{ success: boolean; error?: string; code?: string }> => {
     try {
       const res = await apiFetch('/api/auth/change-password', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ newPassword, currentPassword })
+        body: JSON.stringify({ newPassword, currentPassword, otpCode: otp?.code, otpSetupToken: otp?.setupToken })
       });
 
       const { ok, data } = await safeParseJson<any>(res);
       if (!ok || !data?.success) {
-        return { success: false, error: data?.error || 'Failed to update password.' };
+        return { success: false, error: data?.error || 'Failed to update password.', code: data?.code };
       }
 
       if (data.token) {
         localStorage.setItem('auth_token', data.token);
+        const me = currentUserRef.current;
+        if (me) rememberAccount({ ...me, ...(data.user || {}) }, data.token);
       }
 
       if (data.user) {
@@ -523,20 +596,60 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     }
   };
 
-  const switchUser = (userId: string) => {
-    const target = users.find((u) => u.id === userId || u.uid === userId) || INITIAL_USERS.find((u) => u.id === userId || u.uid === userId);
-    if (target) {
-      setCurrentUser(target);
-      lastActivityRef.current = Date.now();
-      try {
-        localStorage.setItem('active_user_id', String(target.id));
-        localStorage.setItem('auth_user_cache', JSON.stringify(target));
-      } catch (_) {}
-      logger.information('Switched active user to {UserEmail} ({Role})', {
-        UserEmail: target.email,
-        Role: target.role,
+  /**
+   * Switch this browser to another account that signed in here before. The server checks that
+   * account's own session token; an ended session means that account has to sign in again.
+   */
+  const switchAccount = async (uid: string): Promise<{ success: boolean; needsLogin?: boolean; error?: string }> => {
+    const acc = readAccounts().find(a => a.uid === uid);
+    if (!acc) return { success: false, error: 'Account not found on this device.' };
+    if (!acc.token) return { success: false, needsLogin: true };
+    try {
+      const res = await fetch('/api/auth/switch-session', {
+        method: 'POST',
+        credentials: 'include',
+        headers: { Authorization: `Bearer ${acc.token}` },
       });
+      if (!res.ok) {
+        updateAccounts(list => list.map(a => (a.uid === uid ? { ...a, token: null } : a)));
+        return { success: false, needsLogin: true };
+      }
+      localStorage.setItem('auth_token', acc.token);
+      localStorage.removeItem('auth_user_cache');
+      localStorage.removeItem('active_user_id');
+      logger.information('Switched to account {UserEmail}', { UserEmail: acc.email });
+      // Reload so every screen and cached list is loaded again for the new account.
+      window.location.reload();
+      return { success: true };
+    } catch (e: any) {
+      return { success: false, error: e?.message || 'Network error' };
     }
+  };
+
+  /** Show the sign-in screen for another account, keeping the current one signed in on this device. */
+  const addAccount = (email?: string) => {
+    try {
+      if (email) sessionStorage.setItem(LOGIN_HINT_KEY, email); else sessionStorage.removeItem(LOGIN_HINT_KEY);
+    } catch { /* ignore */ }
+    localStorage.removeItem('auth_token');
+    localStorage.removeItem('auth_user_cache');
+    localStorage.removeItem('active_user_id');
+    setSecurityModal(prev => ({ ...prev, isOpen: false }));
+    setCurrentUser(null);
+    setPendingUser(null);
+  };
+
+  const forgetAccount = (uid: string) => updateAccounts(list => list.filter(a => a.uid !== uid));
+
+  /** Sign out every account on this browser. */
+  const logoutAll = async () => {
+    const list = readAccounts();
+    const current = localStorage.getItem('auth_token');
+    await Promise.all(list.filter(a => a.token && a.token !== current).map(a =>
+      fetch('/api/auth/logout', { method: 'POST', headers: { Authorization: `Bearer ${a.token}` } }).catch(() => undefined)));
+    writeAccounts([]);
+    setSavedAccounts([]);
+    await logout('LogoutAll');
   };
 
   const resetUser2FA = async (userId: string) => {
@@ -823,11 +936,15 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       isOperationalUser, isOperatorUser, isTechnicalUser, isSystemAdmin,
       canJoinTeams, canSolveTickets,
       rolesList, userPermissions, hasPermission, canAccessApp, canAccessTeamManagement, refreshRoles: fetchRoles,
-      initiateLogin, logout, changePassword, switchUser, resetUser2FA,
+      initiateLogin, logout, changePassword, resetUser2FA,
+      savedAccounts, switchAccount, addAccount, forgetAccount, logoutAll,
+      passwordDialogOpen, openPasswordDialog: () => setPasswordDialogOpen(true), closePasswordDialog: () => setPasswordDialogOpen(false),
       adminCreateUser, adminDeleteUser, adminUpdateUser,
       verify2FACode, cancelPendingLogin, pendingUser, pending2FASecret, isFirstTime2FA
     }}>
       {children}
+
+      {passwordDialogOpen && currentUser && <SelfPasswordChangeModal onClose={() => setPasswordDialogOpen(false)} />}
 
       {/* Global Enterprise Session Security & Inactivity Alert Modal */}
       <SessionSecurityModal

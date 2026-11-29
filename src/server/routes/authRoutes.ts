@@ -100,6 +100,23 @@ async function canManageUser(req: AuthRequest, targetUid: unknown): Promise<bool
   return true;
 }
 
+// Self-service password change: wrong current passwords / OTP codes per account.
+const PASSWORD_CHANGE_MAX_FAILURES = 5;
+const PASSWORD_CHANGE_WINDOW_MS = 15 * 60 * 1000;
+const passwordChangeFailures = new Map<string, { count: number; resetTime: number }>();
+function passwordChangeBlocked(uid: string): number {
+  const r = passwordChangeFailures.get(uid);
+  if (!r || Date.now() > r.resetTime) return 0;
+  return r.count >= PASSWORD_CHANGE_MAX_FAILURES ? Math.ceil((r.resetTime - Date.now()) / 1000) : 0;
+}
+function notePasswordChangeFailure(uid: string) {
+  const now = Date.now();
+  const r = passwordChangeFailures.get(uid);
+  if (!r || now > r.resetTime) passwordChangeFailures.set(uid, { count: 1, resetTime: now + PASSWORD_CHANGE_WINDOW_MS });
+  else r.count += 1;
+}
+const OTP_SETUP_TTL = '10m';
+
 // POST /api/auth/login
 router.post('/login', async (req, res) => {
   try {
@@ -802,6 +819,47 @@ router.get('/session-status', requireAuth, async (req: AuthRequest, res) => {
 });
 
 /**
+ * POST /api/auth/otp/setup
+ * For a user who has no authenticator linked yet: a new secret to scan as a QR code. The secret
+ * travels back only inside a short-lived signed token, so the client cannot choose it.
+ */
+router.post('/otp/setup', requireAuth, async (req: AuthRequest, res) => {
+  try {
+    const [user] = await db.select().from(users).where(eq(users.uid, String(req.user?.uid))).limit(1);
+    if (!user) return res.status(404).json({ success: false, error: 'User record not found.' });
+    if (user.twoFactorSecret) return res.json({ success: true, enrolled: true });
+    const secret = generateBase32Secret(16);
+    const setupToken = jwt.sign({ purpose: 'otp-setup', uid: user.uid, secret }, JWT_SECRET, { expiresIn: OTP_SETUP_TTL, algorithm: 'HS256' });
+    res.json({ success: true, enrolled: false, secret, setupToken, email: user.email });
+  } catch (error: any) {
+    logger.error('OTP setup failed: {Error}', { Error: error.message });
+    res.status(500).json({ success: false, error: 'Could not prepare the authenticator setup.' });
+  }
+});
+
+/**
+ * POST /api/auth/switch-session
+ * Switch this browser to another account that already signed in here: the request carries that
+ * account's own session token (Authorization header), which requireAuth validates. The session
+ * cookie is then pointed at it, so cookie-only requests follow the switch too.
+ */
+router.post('/switch-session', requireAuth, async (req: AuthRequest, res) => {
+  try {
+    const header = req.headers.authorization || '';
+    const token = header.startsWith('Bearer ') ? header.slice(7) : '';
+    if (!token) return res.status(400).json({ success: false, error: 'Missing session token.' });
+    const [u] = await db.select().from(users).where(eq(users.uid, String(req.user?.uid)));
+    if (!u) return res.status(401).json({ success: false, error: 'User account not found.', code: 'USER_NOT_FOUND' });
+    setSessionCookie(res, req, token);
+    logger.information('Browser switched to account {TargetUser}', { TargetUser: u.email, Action: 'SwitchAccount' });
+    res.json({ success: true, data: toPublicUser(u) });
+  } catch (error: any) {
+    logger.error('Account switch failed: {Error}', { Error: error.message });
+    res.status(500).json({ success: false, error: 'Could not switch account.' });
+  }
+});
+
+/**
  * User Change Password
  * Policy: Session Invalidation
  * The server explicitly destroys session tokens upon password change.
@@ -809,9 +867,15 @@ router.get('/session-status', requireAuth, async (req: AuthRequest, res) => {
  */
 router.post('/change-password', requireAuth, async (req: AuthRequest, res) => {
   try {
-    const { newPassword, currentPassword } = req.body;
+    const { newPassword, currentPassword, otpCode, otpSetupToken } = req.body;
     const userUid = req.user?.uid;
     const userEmail = req.user?.email;
+
+    const blockedFor = passwordChangeBlocked(String(userUid));
+    if (blockedFor) {
+      return res.status(429).json({ success: false, code: 'TOO_MANY_ATTEMPTS', retryAfterSeconds: blockedFor,
+        error: `Too many failed attempts. Try again in ${Math.ceil(blockedFor / 60)} minute(s).` });
+    }
 
     const changePolicyError = passwordPolicyError(newPassword);
     if (changePolicyError) {
@@ -825,18 +889,48 @@ router.post('/change-password', requireAuth, async (req: AuthRequest, res) => {
 
     // Require the current password, except for the forced first-login change where the
     // user has just authenticated with it. A stolen session alone must not change the password.
+    // A voluntary change also needs a one-time code (OTP) from the user's authenticator app.
+    // Users without an authenticator link one in the same step (otpSetupToken from /otp/setup).
+    let newOtpSecret: string | null = null;
     if (!user.mustChangePassword) {
       if (!currentPassword || !user.passwordHash || !(await bcrypt.compare(String(currentPassword), user.passwordHash))) {
-        return res.status(400).json({ success: false, error: 'Current password does not match.' });
+        notePasswordChangeFailure(String(userUid));
+        return res.status(400).json({ success: false, code: 'BAD_CURRENT_PASSWORD', error: 'Current password does not match.' });
+      }
+      const cleanOtp = String(otpCode || '').replace(/\s+/g, '');
+      if (!/^\d{6}$/.test(cleanOtp)) {
+        return res.status(400).json({ success: false, code: 'OTP_REQUIRED', error: 'Enter the 6-digit code from your authenticator app.', otpEnrolled: !!user.twoFactorSecret });
+      }
+      let secret = user.twoFactorSecret || '';
+      if (!secret) {
+        try {
+          const setup: any = jwt.verify(String(otpSetupToken || ''), JWT_SECRET, { algorithms: ['HS256'] });
+          if (setup?.purpose !== 'otp-setup' || setup.uid !== user.uid || !setup.secret) throw new Error('bad');
+          secret = String(setup.secret);
+          newOtpSecret = secret;
+        } catch {
+          return res.status(400).json({ success: false, code: 'OTP_SETUP_REQUIRED', error: 'Link an authenticator app first (scan the QR code), then enter its code.', otpEnrolled: false });
+        }
+      }
+      if (!verifyTOTPWithTolerance(cleanOtp, secret, 60, 30).valid) {
+        notePasswordChangeFailure(String(userUid));
+        logger.warning('Password change rejected: wrong OTP code for {TargetUser}', { TargetUser: userEmail, Action: 'PasswordChangeOtpFailed' });
+        return res.status(400).json({ success: false, code: 'BAD_OTP', error: 'The one-time code is not correct or has expired.' });
       }
     }
 
     const newHash = await bcrypt.hash(newPassword, 10);
+    if (user.passwordHash && await bcrypt.compare(String(newPassword), user.passwordHash)) {
+      return res.status(400).json({ success: false, code: 'SAME_PASSWORD', error: 'The new password must be different from the current one.' });
+    }
     const [updatedUser] = await db.update(users).set({
       passwordHash: newHash,
       mustChangePassword: false,
-      passwordLastChangedAt: new Date()
+      passwordLastChangedAt: new Date(),
+      // Linking the authenticator here does not switch on sign-in 2FA; that stays an admin policy.
+      ...(newOtpSecret ? { twoFactorSecret: newOtpSecret } : {}),
     }).where(eq(users.uid, userUid)).returning();
+    passwordChangeFailures.delete(String(userUid));
 
     // Invalidate all existing sessions for this user due to password change
     await SessionManager.invalidateAllUserSessions(userUid, 'PASSWORD_CHANGE');

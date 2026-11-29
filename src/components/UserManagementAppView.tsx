@@ -25,7 +25,7 @@ export function UserManagementAppView({ onBackToHub }: UserManagementAppViewProp
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedTypeFilter, setSelectedTypeFilter] = useState<'ALL' | 'OPERATOR' | 'TECHNICAL' | 'SYSTEM_ADMIN'>('ALL');
   
-  const { users, adminDeleteUser, adminUpdateUser, currentUser, logout, isAdmin, hasPermission, switchUser } = useAuth();
+  const { users, adminDeleteUser, adminUpdateUser, currentUser, logout, isAdmin, hasPermission } = useAuth();
   const canCreateUser = isAdmin || hasPermission('User & Role Management.Create') || hasPermission('users.create') || hasPermission('users.manage');
   const canEditUser = isAdmin || hasPermission('User & Role Management.Edit') || hasPermission('users.update') || hasPermission('users.manage');
   const canDeleteUser = isAdmin || hasPermission('User & Role Management.Delete') || hasPermission('users.delete') || hasPermission('users.manage');
@@ -424,17 +424,6 @@ export function UserManagementAppView({ onBackToHub }: UserManagementAppViewProp
                              {/* Actions */}
                             <td className="py-4 px-6">
                               <div className="flex items-center justify-center space-x-2 rtl:space-x-reverse">
-                                <button
-                                  type="button"
-                                  onClick={() => {
-                                    switchUser(u.id);
-                                    onBackToHub();
-                                  }}
-                                  className="p-1.5 text-emerald-600 hover:bg-emerald-50 rounded-lg transition cursor-pointer"
-                                  title={language === 'ar' ? `التبديل إلى حساب (${u.fullName}) لتجربة الصلاحيات` : `Switch to (${u.fullName}) to test permissions`}
-                                >
-                                  <UserCheck className="w-4 h-4" />
-                                </button>
                                 {canEditUser && (
                                   <button 
                                     type="button"

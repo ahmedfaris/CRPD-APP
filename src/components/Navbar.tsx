@@ -3,6 +3,7 @@ import { useAuth } from '../context/AuthContext';
 import { useLanguage } from '../context/LanguageContext';
 import { useTheme } from '../context/ThemeContext';
 import { NotificationBell } from './NotificationBell';
+import { AccountMenuSection } from './AccountMenuSection';
 import { 
   LifeBuoy, 
   Users, 
@@ -193,6 +194,7 @@ export function Navbar({
                     </div>
 
                     <div className="pt-2 px-2 space-y-1">
+                      <AccountMenuSection onDone={() => setShowSwitchMenu(false)} />
                       {/* Theme Toggle */}
                       <button
                         onClick={() => {

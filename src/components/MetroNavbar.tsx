@@ -1,5 +1,6 @@
 import React, { useState, useRef, useEffect } from 'react';
 import { useAuth } from '../context/AuthContext';
+import { AccountMenuSection } from './AccountMenuSection';
 import { useLanguage } from '../context/LanguageContext';
 import { useTheme } from '../context/ThemeContext';
 import { NotificationBell } from './NotificationBell';
@@ -27,7 +28,7 @@ interface MetroNavbarProps {
 }
 
 export function MetroNavbar({ currentApp, onSelectApp, onSelectTicket }: MetroNavbarProps) {
-  const { currentUser, logout, users, switchUser } = useAuth();
+  const { currentUser, logout } = useAuth();
   const { language, toggleLanguage, t, dir } = useLanguage();
   const { theme, toggleTheme } = useTheme();
   const [profileOpen, setProfileOpen] = useState(false);
@@ -184,36 +185,8 @@ export function MetroNavbar({ currentApp, onSelectApp, onSelectTicket }: MetroNa
                   </div>
                 </div>
 
-                {/* Switch Identity (For Permissions Testing) */}
-                <div className="pt-2 border-t border-slate-200 dark:border-slate-800 mb-2">
-                  <div className="text-[10px] font-bold uppercase tracking-wider text-slate-400 px-2 mb-1.5 flex items-center justify-between">
-                    <span>{language === 'ar' ? 'تبديل الهوية (فحص الصلاحيات)' : 'Switch Identity (Test Roles)'}</span>
-                    <UserCheck className="w-3.5 h-3.5 text-blue-500" />
-                  </div>
-                  <div className="max-h-36 overflow-y-auto space-y-1">
-                    {users.map(u => (
-                      <button
-                        key={u.id}
-                        type="button"
-                        onClick={() => {
-                          switchUser(u.id);
-                          onSelectApp('metro');
-                          setProfileOpen(false);
-                        }}
-                        className={`w-full flex items-center justify-between p-1.5 px-2 rounded-lg text-xs transition cursor-pointer ${
-                          u.email === currentUser?.email
-                            ? 'bg-blue-50 dark:bg-blue-900/40 text-blue-700 dark:text-blue-300 font-bold'
-                            : 'hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-600 dark:text-slate-300'
-                        }`}
-                      >
-                        <span className="truncate max-w-[140px] text-start">{u.fullName}</span>
-                        <span className="text-[9px] px-1.5 py-0.5 rounded bg-slate-200 dark:bg-slate-700 text-slate-700 dark:text-slate-200 font-mono">
-                          {u.role}
-                        </span>
-                      </button>
-                    ))}
-                  </div>
-                </div>
+                {/* Accounts on this device, add account, change password (OTP) */}
+                <AccountMenuSection variant="metro" onDone={() => setProfileOpen(false)} />
 
                 {/* Theme Toggle */}
                 <button
