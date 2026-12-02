@@ -7,9 +7,12 @@ import {
   AlertCircle, 
   Eye, 
   CheckCircle2,
-  Trash2
+  Trash2,
+  FileText,
+  ExternalLink
 } from 'lucide-react';
 import { useLanguage } from '../context/LanguageContext';
+import { ATTACHMENT_ACCEPT, isPdfAttachment, openPdfAttachment, sniffAttachmentType } from '../utils/attachments';
 
 interface PictureAttachmentsUploaderProps {
   attachments: TicketAttachment[];
@@ -31,7 +34,6 @@ export function PictureAttachmentsUploader({
   const [lightboxImage, setLightboxImage] = useState<TicketAttachment | null>(null);
   const [isDragging, setIsDragging] = useState(false);
 
-  const allowedTypes = ['image/jpeg', 'image/png', 'image/jpg'];
   const maxMb = Math.round(maxSizeBytes / (1024 * 1024));
 
   const processFiles = (fileList: FileList | null) => {
@@ -42,8 +44,8 @@ export function PictureAttachmentsUploader({
     if (availableSlots <= 0) {
       setErrorMessage(
         language === 'ar' 
-          ? `تم الوصول للحد الأقصى (${maxFiles} صور) المسموح بها لكل تذكرة.`
-          : `Maximum of ${maxFiles} pictures allowed per ticket.`
+          ? `تم الوصول للحد الأقصى (${maxFiles} مرفقات) المسموح به لكل تذكرة.`
+          : `Maximum of ${maxFiles} attachments allowed per ticket.`
       );
       return;
     }
@@ -52,27 +54,24 @@ export function PictureAttachmentsUploader({
     if (fileList.length > availableSlots) {
       setErrorMessage(
         language === 'ar'
-          ? `يمكنك إضافة ${availableSlots} صورة إضافية فقط (الحد الأقصى ${maxFiles} صور).`
-          : `Only ${availableSlots} more picture(s) can be attached (max ${maxFiles}).`
+          ? `يمكنك إضافة ${availableSlots} مرفقات إضافية فقط (الحد الأقصى ${maxFiles}).`
+          : `Only ${availableSlots} more file(s) can be attached (max ${maxFiles}).`
       );
     }
 
-    const newAttachments: TicketAttachment[] = [];
-
-    filesToProcess.forEach((file) => {
-      // Validation: strictly JPEG or PNG
-      const isJpegOrPng = allowedTypes.includes(file.type.toLowerCase()) || 
-        file.name.toLowerCase().endsWith('.jpg') || 
-        file.name.toLowerCase().endsWith('.jpeg') || 
-        file.name.toLowerCase().endsWith('.png');
-
-      if (!isJpegOrPng) {
+    // Files are read one after another so each new one is added to the latest list.
+    let current = [...attachments];
+    (async () => {
+    for (const file of filesToProcess) {
+      // Validation: JPEG / PNG pictures or PDF documents, checked by the file's content
+      const kind = await sniffAttachmentType(file);
+      if (!kind) {
         setErrorMessage(
           language === 'ar'
-            ? `تم رفض الملف "${file.name}": يُسمح فقط بملفات الصور بصيغتي JPEG أو PNG.`
-            : `Rejected "${file.name}": Only pictures in JPEG or PNG format are permitted.`
+            ? `تم رفض الملف "${file.name}": يُسمح فقط بالصور (JPEG أو PNG) وملفات PDF.`
+            : `Rejected "${file.name}": only JPEG or PNG pictures and PDF files are allowed.`
         );
-        return;
+        continue;
       }
 
       // Max individual image size (default 5MB)
@@ -82,26 +81,31 @@ export function PictureAttachmentsUploader({
             ? `تجاوز حجم الملف "${file.name}" الحد الأقصى المسموح به (${maxMb} ميجابايت).`
             : `"${file.name}" exceeds ${maxMb}MB limit.`
         );
-        return;
+        continue;
       }
 
-      const reader = new FileReader();
-      reader.onload = (e) => {
-        const dataUrl = e.target?.result as string;
-        const newAtt: TicketAttachment = {
-          id: 'att_' + Date.now() + '_' + Math.random().toString(36).substring(2, 7),
-          fileName: file.name,
-          fileSize: `${(file.size / 1024).toFixed(1)} KB`,
-          fileType: file.type || 'image/jpeg',
-          dataUrl,
-          uploadedAt: new Date().toISOString(),
-          uploadedBy: uploaderName,
-        };
-        onChange([...attachments, ...newAttachments, newAtt]);
+      const dataUrl = await new Promise<string>((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = (e) => resolve(e.target?.result as string);
+        reader.onerror = () => reject(reader.error);
+        reader.readAsDataURL(file);
+      });
+      const newAtt: TicketAttachment = {
+        id: 'att_' + Date.now() + '_' + Math.random().toString(36).substring(2, 7),
+        fileName: file.name,
+        fileSize: `${(file.size / 1024).toFixed(1)} KB`,
+        fileType: kind,
+        dataUrl: dataUrl.replace(/^data:[^;,]*/, 'data:' + kind),
+        uploadedAt: new Date().toISOString(),
+        uploadedBy: uploaderName,
       };
-      reader.readAsDataURL(file);
-    });
+      current = [...current, newAtt];
+      onChange(current);
+    }
+    })();
   };
+
+  const view = (att: TicketAttachment) => (isPdfAttachment(att) ? openPdfAttachment(att) : setLightboxImage(att));
 
   const handleFileInput = (e: React.ChangeEvent<HTMLInputElement>) => {
     processFiles(e.target.files);
@@ -126,7 +130,7 @@ export function PictureAttachmentsUploader({
         <label className="text-xs font-bold text-slate-700 flex items-center space-x-1.5">
           <ImageIcon className="w-4 h-4 text-purple-600" />
           <span>
-            {language === 'ar' ? 'المرفقات المصورة (صور JPEG أو PNG فقط)' : 'Picture Attachments (JPEG or PNG only)'}
+            {language === 'ar' ? 'المرفقات (صور JPEG أو PNG، أو ملفات PDF)' : 'Attachments (JPEG or PNG pictures, or PDF files)'}
           </span>
         </label>
         <span className={`text-xs font-semibold px-2 py-0.5 rounded-full ${
@@ -134,7 +138,7 @@ export function PictureAttachmentsUploader({
             ? 'bg-amber-100 text-amber-800' 
             : 'bg-slate-100 text-slate-600'
         }`}>
-          {attachments.length} / {maxFiles} {language === 'ar' ? 'صور' : 'pictures'}
+          {attachments.length} / {maxFiles} {language === 'ar' ? 'مرفقات' : 'files'}
         </span>
       </div>
 
@@ -164,7 +168,7 @@ export function PictureAttachmentsUploader({
           <input
             type="file"
             id="picture-file-input"
-            accept="image/jpeg,image/png,.jpg,.jpeg,.png"
+            accept={ATTACHMENT_ACCEPT}
             multiple
             onChange={handleFileInput}
             className="hidden"
@@ -172,12 +176,12 @@ export function PictureAttachmentsUploader({
           <label htmlFor="picture-file-input" className="cursor-pointer block space-y-1">
             <UploadCloud className="w-6 h-6 mx-auto text-purple-500" />
             <p className="text-xs font-bold text-slate-800">
-              {language === 'ar' ? 'اضغط لاختيار الصور أو اسحبها وأفلتها هنا' : 'Click to upload or drag & drop pictures'}
+              {language === 'ar' ? 'اضغط لاختيار الصور أو ملفات PDF، أو اسحبها وأفلتها هنا' : 'Click to upload or drag & drop pictures or PDF files'}
             </p>
             <p className="text-[11px] text-slate-500">
               {language === 'ar' 
-                ? `تدعم صور JPEG (.jpg/.jpeg) و PNG (.png) بحد أقصى ${maxMb} ميجابايت لكل صورة • متبقي ${maxFiles - attachments.length} صور`
-                : `Supports JPEG (.jpg/.jpeg) and PNG (.png) (Max ${maxMb}MB each) • Up to ${maxFiles - attachments.length} more`}
+                ? `صور JPEG و PNG وملفات PDF، بحد أقصى ${maxMb} ميجابايت لكل ملف • متبقي ${maxFiles - attachments.length}`
+                : `JPEG, PNG and PDF (max ${maxMb}MB each) • Up to ${maxFiles - attachments.length} more`}
             </p>
           </label>
         </div>
@@ -191,8 +195,13 @@ export function PictureAttachmentsUploader({
               key={att.id || idx}
               className="relative group rounded-xl border border-slate-200 overflow-hidden bg-slate-900 shadow-xs aspect-4/3 flex flex-col"
             >
-              {/* Picture preview */}
-              {att.dataUrl ? (
+              {/* Picture preview, or a document card for PDF files */}
+              {isPdfAttachment(att) ? (
+                <div className="w-full h-full flex flex-col items-center justify-center bg-rose-50 text-rose-800 p-2 cursor-pointer" onClick={() => view(att)} data-pdf-attachment={att.fileName}>
+                  <FileText className="w-9 h-9 mb-1" aria-hidden="true" />
+                  <span className="text-[11px] font-bold">PDF</span>
+                </div>
+              ) : att.dataUrl ? (
                 <img
                   src={att.dataUrl}
                   alt={att.fileName}
@@ -213,17 +222,19 @@ export function PictureAttachmentsUploader({
               <div className="absolute inset-0 bg-slate-950/60 opacity-0 group-hover:opacity-100 transition flex items-center justify-center space-x-2">
                 <button
                   type="button"
-                  onClick={() => setLightboxImage(att)}
+                  onClick={() => view(att)}
                   className="p-1.5 rounded-lg bg-white/90 text-slate-900 hover:bg-white transition"
-                  title={language === 'ar' ? 'عرض بالحجم الكامل' : 'View Full Size'}
+                  title={isPdfAttachment(att) ? (language === 'ar' ? 'فتح ملف PDF' : 'Open PDF') : (language === 'ar' ? 'عرض بالحجم الكامل' : 'View Full Size')}
+                  aria-label={`${isPdfAttachment(att) ? (language === 'ar' ? 'فتح' : 'Open') : (language === 'ar' ? 'عرض' : 'View')} ${att.fileName}`}
                 >
-                  <Eye className="w-4 h-4" />
+                  {isPdfAttachment(att) ? <ExternalLink className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
                 </button>
                 <button
                   type="button"
                   onClick={() => removeAttachment(att.id)}
                   className="p-1.5 rounded-lg bg-rose-600 text-white hover:bg-rose-700 transition"
-                  title={language === 'ar' ? 'حذف الصورة' : 'Remove Picture'}
+                  title={language === 'ar' ? 'حذف المرفق' : 'Remove attachment'}
+                  aria-label={`${language === 'ar' ? 'حذف' : 'Remove'} ${att.fileName}`}
                 >
                   <Trash2 className="w-4 h-4" />
                 </button>

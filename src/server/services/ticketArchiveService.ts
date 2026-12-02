@@ -43,6 +43,20 @@ export class TicketArchiveService {
    * Archives a ticket attachment or file inside 'tickets archive/{ticketNo}/'
    * Naming convention: <اسم التذكرة> - <رقم تسلسلي> - <تاريخ الرفع>.<الامتداد>
    */
+  /**
+   * Ticket attachments may be JPEG or PNG pictures or PDF documents. The type is read from the
+   * file's content (not its name), so a renamed file of another kind is refused.
+   */
+  static detectAttachmentType(fileData: unknown): { ext: string; mime: string } | null {
+    if (typeof fileData !== 'string') return null;
+    const m = /^data:[^;,]*;base64,(.*)$/s.exec(fileData);
+    const head = Buffer.from((m ? m[1] : fileData).slice(0, 24), 'base64');
+    if (head[0] === 0xff && head[1] === 0xd8 && head[2] === 0xff) return { ext: '.jpg', mime: 'image/jpeg' };
+    if (head.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]))) return { ext: '.png', mime: 'image/png' };
+    if (head.subarray(0, 5).toString('latin1') === '%PDF-') return { ext: '.pdf', mime: 'application/pdf' };
+    return null;
+  }
+
   static async archiveAttachment(
     attachment: any,
     ticketNo: string,
@@ -127,18 +141,22 @@ export class TicketArchiveService {
       throw new Error('Invalid fileData format provided to TicketArchiveService');
     }
 
+    // Only pictures (JPEG/PNG) and PDF documents, identified by their content.
+    const detected = this.detectAttachmentType(typeof fileData === 'string' ? fileData : 'data:x;base64,' + buffer.toString('base64', 0, 24));
+    if (!detected) {
+      const err: any = new Error('Only JPEG or PNG pictures and PDF files can be attached.');
+      err.status = 400;
+      throw err;
+    }
+    mimeType = detected.mime;
+
     // 3. Construct file name: اسم التذكرة - رقم تسلسلي - تاريخ الرفع
     const cleanTitle = sanitizePathSegment(ticketTitle || 'تذكرة').slice(0, 50);
     const serialStr = String(fileIndex).padStart(2, '0');
     const dateStr = options.uploadDate || new Date().toISOString().split('T')[0];
     
-    let ext = path.extname(originalFileName);
-    if (!ext) {
-      if (mimeType.includes('jpeg') || mimeType.includes('jpg')) ext = '.jpg';
-      else if (mimeType.includes('pdf')) ext = '.pdf';
-      else if (mimeType.includes('png')) ext = '.png';
-      else ext = '.dat';
-    }
+    void originalFileName;
+    const ext = detected.ext; // from the content, never from the uploaded name
 
     const archivedFileName = `${cleanTitle} - ${serialStr} - ${dateStr}${ext}`;
     const destinationPath = path.join(ticketFolder, archivedFileName);

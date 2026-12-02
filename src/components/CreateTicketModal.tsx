@@ -18,6 +18,7 @@ import {
 import { HardwareAssetSelector, mapDeviceTypeToHardwareType } from './HardwareAssetSelector';
 import { WordEditor } from './WordEditor';
 import { PictureAttachmentsUploader } from './PictureAttachmentsUploader';
+import { isPdfAttachment } from '../utils/attachments';
 import { StarPrioritySelector, starsToPriority } from './StarPrioritySelector';
 import { USER_REQUEST_ACTION_LIST, ACTIONS_NEEDING_REQUEST_INFO, userRequestActionLabel, missingUserRequestFields } from '../utils/userRequests';
 import { 
@@ -35,7 +36,8 @@ import {
   ChevronRight,
   Building2,
   HardDrive,
-  RefreshCw
+  RefreshCw,
+  FileText
 } from 'lucide-react';
 
 interface CreateTicketModalProps {
@@ -470,11 +472,11 @@ export function CreateTicketModal({ onClose, onCreated }: CreateTicketModalProps
                 />
               </div>
 
-              {/* Picture Attachments Uploader (JPEG/PNG up to 3) */}
+              {/* Attachments uploader (JPEG/PNG pictures or PDF) */}
               <div className="p-4 bg-slate-50 border border-slate-200 rounded-2xl space-y-2">
                 <div className="flex items-center justify-between pb-1">
                   <span className="text-xs sm:text-sm font-bold text-slate-800">
-                    {language === 'ar' ? 'مرفقات صور الجهاز أو العطل' : 'Device or Error Pictures'}
+                    {language === 'ar' ? 'مرفقات (صور الجهاز أو العطل، أو ملفات PDF)' : 'Attachments (pictures or PDF files)'}
                   </span>
                   <span className="text-[11px] text-blue-700 font-semibold">
                     {language === 'ar' ? 'تُحفظ وتؤرشف تلقائياً في مجلد tickets archive' : 'Auto-archived in tickets archive/'}
@@ -779,7 +781,7 @@ export function CreateTicketModal({ onClose, onCreated }: CreateTicketModalProps
                 <div className="p-4 bg-slate-50 border border-slate-200 rounded-2xl space-y-2.5">
                   <div className="flex items-center justify-between text-xs">
                     <span className="font-bold text-slate-800">
-                      {language === 'ar' ? `المرفقات المصورة (${attachments.length} صور):` : `Attached Pictures (${attachments.length}):`}
+                      {language === 'ar' ? `المرفقات (${attachments.length}):` : `Attachments (${attachments.length}):`}
                     </span>
                     <span className="text-slate-500 text-[11px]">
                       {language === 'ar' 
@@ -793,12 +795,17 @@ export function CreateTicketModal({ onClose, onCreated }: CreateTicketModalProps
                       const cleanTitle = title.replace(/[\\/:*?"<>|\r\n\t]/g, '_').trim() || 'ticket';
                       const seq = String(idx + 1).padStart(2, '0');
                       const dateStr = new Date().toISOString().split('T')[0];
-                      const ext = att.fileName.includes('.') ? att.fileName.slice(att.fileName.lastIndexOf('.')) : '.jpg';
+                      const ext = isPdfAttachment(att) ? '.pdf' : /png/i.test(att.fileType || '') ? '.png' : '.jpg';
                       const formattedArchiveName = `${cleanTitle} - ${seq} - ${dateStr}${ext}`;
 
                       return (
                         <div key={att.id || idx} className="p-2.5 bg-white border border-slate-200 rounded-xl space-y-1.5 shadow-2xs">
-                          {att.dataUrl && (
+                          {isPdfAttachment(att) ? (
+                            <div className="aspect-16/9 rounded-lg bg-rose-50 text-rose-800 flex flex-col items-center justify-center">
+                              <FileText className="w-8 h-8" aria-hidden="true" />
+                              <span className="text-[11px] font-bold">PDF</span>
+                            </div>
+                          ) : att.dataUrl && (
                             <div className="aspect-16/9 rounded-lg overflow-hidden bg-slate-900">
                               <img src={att.dataUrl} alt={att.fileName} className="w-full h-full object-cover" />
                             </div>

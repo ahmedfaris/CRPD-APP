@@ -453,7 +453,7 @@ export function SystemSettingsModal({ onClose }: SystemSettingsModalProps) {
                 <div className="flex items-center justify-between border-b border-slate-200 pb-2.5">
                   <div className="flex items-center space-x-2 font-bold text-slate-800">
                     <ImageIcon className="w-4 h-4 text-purple-600 mx-1" />
-                    <span>{language === 'ar' ? 'إعدادات وضوابط المرفقات المصورة (Pictures)' : 'Picture Attachments Policy'}</span>
+                    <span>{language === 'ar' ? 'إعدادات وضوابط المرفقات (صور وملفات PDF)' : 'Attachments Policy (pictures and PDF)'}</span>
                   </div>
                   <span className="text-[11px] font-mono px-2 py-0.5 rounded bg-purple-100 text-purple-800 font-semibold">
                     JPEG & PNG Only
@@ -464,7 +464,7 @@ export function SystemSettingsModal({ onClose }: SystemSettingsModalProps) {
                   {/* Max Photos */}
                   <div>
                     <label className="block text-xs font-bold text-slate-700 mb-1">
-                      {language === 'ar' ? 'الحد الأقصى للصور لكل تذكرة' : 'Max Picture Attachments per Ticket'}
+                      {language === 'ar' ? 'الحد الأقصى للمرفقات لكل تذكرة' : 'Max attachments per ticket'}
                     </label>
                     <div className="flex items-center space-x-3">
                       <input

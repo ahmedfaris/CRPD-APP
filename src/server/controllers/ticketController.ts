@@ -3,6 +3,7 @@ import { Response } from 'express';
 import { AuthRequest } from '../../middleware/auth.ts';
 import { TicketModel } from '../models/ticketModel.ts';
 import { logger } from '../utils/logger.ts';
+import { TicketArchiveService } from '../services/ticketArchiveService.ts';
 import { getTicketAccess, canViewTicket, sanitizeTicketFor, forbidTicket } from '../utils/ticketAccess.ts';
 import { USER_REQUEST_ACTION_LIST, missingUserRequestFields, isValidIsoDate } from '../../utils/userRequests.ts';
 
@@ -260,6 +261,15 @@ export class TicketController {
         teamId: body.teamId || 'tech-team',
       };
 
+      if (body.attachments !== undefined) {
+        if (!Array.isArray(body.attachments) || body.attachments.length > 10) {
+          return res.status(400).json({ success: false, error: 'Attachments must be a list of at most 10 files.' });
+        }
+        if (body.attachments.some((a: any) => !TicketArchiveService.detectAttachmentType(a?.dataUrl))) {
+          return res.status(400).json({ success: false, code: 'FILE_TYPE_NOT_ALLOWED', error: 'Only JPEG or PNG pictures and PDF files can be attached.' });
+        }
+      }
+
       const newTicket = await TicketModel.createTicket(ticketPayload, actor);
 
       logger.information('New ticket created: {TicketNo} - {Title} by {UserEmail}', {
@@ -439,6 +449,9 @@ export class TicketController {
           success: false,
           error: 'File name is required',
         });
+      }
+      if (!TicketArchiveService.detectAttachmentType(dataUrl)) {
+        return res.status(400).json({ success: false, code: 'FILE_TYPE_NOT_ALLOWED', error: 'Only JPEG or PNG pictures and PDF files can be attached.' });
       }
 
       const access = await getTicketAccess(req);

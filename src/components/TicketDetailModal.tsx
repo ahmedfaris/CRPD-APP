@@ -13,6 +13,7 @@ import {
 } from '../types';
 import { StarPrioritySelector, starsToPriority } from './StarPrioritySelector';
 import { PictureAttachmentsUploader } from './PictureAttachmentsUploader';
+import { isPdfAttachment, openPdfAttachment } from '../utils/attachments';
 import { userRequestActionLabel } from '../utils/userRequests';
 import { 
   X, 
@@ -551,7 +552,7 @@ export function TicketDetailModal({ ticketId, onClose }: TicketDetailModalProps)
               >
                 <ImageIcon className="w-4 h-4 mx-1" />
                 <span>
-                  {language === 'ar' ? `المرفقات المصورة (${ticket.attachments.length}/4)` : `Picture Attachments (${ticket.attachments.length}/4)`}
+                  {language === 'ar' ? `المرفقات (${ticket.attachments.length}/4)` : `Attachments (${ticket.attachments.length}/4)`}
                 </span>
               </button>
 
@@ -685,10 +686,10 @@ export function TicketDetailModal({ ticketId, onClose }: TicketDetailModalProps)
                   <div className="flex items-center justify-between">
                     <div>
                       <h4 className="text-xs font-bold text-slate-800">
-                        {language === 'ar' ? 'المرفقات المصورة للبلاغ' : 'Picture Attachments'}
+                        {language === 'ar' ? 'مرفقات البلاغ' : 'Ticket attachments'}
                       </h4>
                       <p className="text-[11px] text-slate-500">
-                        {language === 'ar' ? 'صور فقط (JPEG, PNG) بحد أقصى 4 صور لكل تذكرة.' : 'Only pictures (JPEG, PNG) up to 4 attachments per ticket.'}
+                        {language === 'ar' ? 'صور (JPEG, PNG) أو ملفات PDF، بحد أقصى 4 مرفقات لكل تذكرة.' : 'Pictures (JPEG, PNG) or PDF files, up to 4 attachments per ticket.'}
                       </p>
                     </div>
                     <span className="text-xs font-mono font-bold text-slate-600">
@@ -698,7 +699,7 @@ export function TicketDetailModal({ ticketId, onClose }: TicketDetailModalProps)
 
                   {ticket.attachments.length === 0 ? (
                     <div className="p-8 text-center text-slate-400 text-xs bg-white rounded-xl border border-dashed border-slate-200">
-                      {language === 'ar' ? 'لا توجد مرفقات مصورة مرفوعة لهذه التذكرة.' : 'No picture attachments uploaded for this ticket.'}
+                      {language === 'ar' ? 'لا توجد مرفقات مرفوعة لهذه التذكرة.' : 'No attachments uploaded for this ticket.'}
                     </div>
                   ) : (
                     <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
@@ -708,10 +709,15 @@ export function TicketDetailModal({ ticketId, onClose }: TicketDetailModalProps)
                           className="bg-white rounded-xl border border-slate-200 overflow-hidden shadow-xs group relative flex flex-col"
                         >
                           <div 
-                            onClick={() => setPreviewImage(att)}
+                            onClick={() => (isPdfAttachment(att) ? openPdfAttachment(att) : setPreviewImage(att))}
                             className="h-28 bg-slate-100 flex items-center justify-center overflow-hidden cursor-pointer relative"
                           >
-                            {att.dataUrl ? (
+                            {isPdfAttachment(att) ? (
+                              <div className="w-full h-full flex flex-col items-center justify-center bg-rose-50 text-rose-800" data-pdf-attachment={att.fileName}>
+                                <FileText className="w-9 h-9 mb-1" aria-hidden="true" />
+                                <span className="text-[11px] font-bold">PDF</span>
+                              </div>
+                            ) : att.dataUrl ? (
                               <img 
                                 src={att.dataUrl} 
                                 alt={att.fileName} 
@@ -726,7 +732,7 @@ export function TicketDetailModal({ ticketId, onClose }: TicketDetailModalProps)
 
                             <div className="absolute inset-0 bg-slate-900/40 opacity-0 group-hover:opacity-100 transition-opacity flex items-center justify-center text-white text-xs font-bold space-x-1">
                               <Eye className="w-4 h-4 mx-1" />
-                              <span>{language === 'ar' ? 'معاينة' : 'View'}</span>
+                              <span>{isPdfAttachment(att) ? (language === 'ar' ? 'فتح' : 'Open') : (language === 'ar' ? 'معاينة' : 'View')}</span>
                             </div>
                           </div>
 

@@ -47,13 +47,20 @@ check('updates are sanitized too', upd.s === 200 && !/svg|onload/i.test(upd.d?.d
 
 console.log('\n=== uploaded files are never served as pages ===');
 const html = await req('POST', `/api/tickets/${id}/attachments`, emp, { fileName: 'e.html', fileType: 'text/html', dataUrl: 'data:text/html;base64,' + Buffer.from('<script>alert(1)</script>').toString('base64') });
-for (const p of [html.d.data.dataUrl, html.d.data.dataUrl.replace('/api/tickets-archive', '/tickets-archive')]) {
-  const g = await req('GET', p, emp);
-  check(`HTML attachment is a download (${p.split('/')[1]})`, g.s === 200 && !/html/.test(g.h.get('content-type') || '') && /^attachment/.test(g.h.get('content-disposition') || '') && g.h.get('x-content-type-options') === 'nosniff', `${g.s} ${g.h.get('content-type')} ${g.h.get('content-disposition')}`);
-}
+check('HTML attachment refused', html.s === 400, html.txt);
 const svg = await req('POST', `/api/tickets/${id}/attachments`, emp, { fileName: 'e.svg', dataUrl: 'data:image/svg+xml;base64,' + Buffer.from('<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>').toString('base64') });
-const gs = await req('GET', svg.d.data.dataUrl, emp);
-check('SVG attachment is a download', !/svg/.test(gs.h.get('content-type') || '') && /^attachment/.test(gs.h.get('content-disposition') || ''), gs.h.get('content-type'));
+check('SVG attachment refused', svg.s === 400, svg.txt);
+const fakePdf = await req('POST', `/api/tickets/${id}/attachments`, emp, { fileName: 'e.pdf', dataUrl: 'data:application/pdf;base64,' + Buffer.from('<html><script>alert(1)</script></html>').toString('base64') });
+check('a web page renamed to .pdf is refused', fakePdf.s === 400, fakePdf.txt);
+const badNew = await req('POST', '/api/tickets', emp, { title: 'bad', description: 'x', ticketType: 'Incident', priority: 'Low', attachments: [{ fileName: 'x.html', dataUrl: 'data:text/html;base64,PHNjcmlwdD4=' }] });
+check('new ticket with an HTML attachment refused', badNew.s === 400, badNew.txt);
+const PDF = Buffer.from('%PDF-1.4\n1 0 obj<</Type/Catalog/Pages 2 0 R>>endobj 2 0 obj<</Type/Pages/Kids[]/Count 0>>endobj\ntrailer<</Root 1 0 R>>\n%%EOF\n');
+const pdf = await req('POST', `/api/tickets/${id}/attachments`, emp, { fileName: 'report.pdf', fileType: 'application/pdf', dataUrl: 'data:application/pdf;base64,' + PDF.toString('base64') });
+check('PDF attachment accepted', pdf.s === 201 && /\.pdf$/.test(pdf.d?.data?.dataUrl || ''), pdf.txt);
+const gpdf = await req('GET', pdf.d?.data?.dataUrl || '/x', emp);
+check('PDF opens inline as application/pdf', gpdf.s === 200 && /^application\/pdf/.test(gpdf.h.get('content-type') || '') && /^inline/.test(gpdf.h.get('content-disposition') || '') && gpdf.txt.startsWith('%PDF-'), `${gpdf.s} ${gpdf.h.get('content-type')} ${gpdf.h.get('content-disposition')}`);
+const withPdf = await req('POST', '/api/tickets', emp, { title: 'pdf on create', description: 'x', ticketType: 'Incident', priority: 'Low', attachments: [{ id: 'a1', fileName: 'r.pdf', fileType: 'application/pdf', fileSize: '1 KB', dataUrl: 'data:application/pdf;base64,' + PDF.toString('base64'), uploadedAt: new Date().toISOString(), uploadedBy: 'secemp' }] });
+check('new ticket with a PDF attachment', withPdf.s === 201 && /\.pdf$/.test(withPdf.d?.data?.attachments?.[0]?.dataUrl || ''), withPdf.txt);
 const png = await req('POST', `/api/tickets/${id}/attachments`, emp, { fileName: 'e.png', dataUrl: 'data:image/png;base64,iVBORw0KGgo=' });
 const gp = await req('GET', png.d.data.dataUrl, emp);
 check('images still open inline, sandboxed', /^image\/png/.test(gp.h.get('content-type') || '') && /^inline/.test(gp.h.get('content-disposition') || '') && /sandbox/.test(gp.h.get('content-security-policy') || ''));
