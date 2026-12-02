@@ -10,6 +10,17 @@ import { SelfPasswordChangeModal } from '../components/SelfPasswordChangeModal';
 export const IDLE_TIMEOUT_DURATION_MS = 15 * 60 * 1000; // 15 minutes
 export const IDLE_WARNING_THRESHOLD_MS = 13 * 60 * 1000; // 13 minutes (2 min warning)
 
+export type SessionEndType = 'IDLE_TIMEOUT' | 'CONCURRENT_LOGIN' | 'ABSOLUTE_TIMEOUT' | 'PRIVILEGE_CHANGE' | 'PASSWORD_CHANGE';
+export interface SessionEndedInfo { type: SessionEndType; messageEn?: string; messageAr?: string; at: number }
+const SESSION_ENDED_KEY = 'session_ended_v1';
+const TERMINAL_CODES = new Set<string>(['IDLE_TIMEOUT', 'CONCURRENT_LOGIN', 'ABSOLUTE_TIMEOUT', 'PRIVILEGE_CHANGE', 'PASSWORD_CHANGE']);
+function readSessionEnded(): SessionEndedInfo | null {
+  try {
+    const v = JSON.parse(sessionStorage.getItem(SESSION_ENDED_KEY) || 'null');
+    return v && TERMINAL_CODES.has(v.type) ? v : null;
+  } catch { return null; }
+}
+
 interface AuthContextType {
   currentUser: ApplicationUser | null;
   users: ApplicationUser[];
@@ -54,6 +65,10 @@ interface AuthContextType {
   addAccount: (email?: string) => void;
   forgetAccount: (uid: string) => void;
   logoutAll: () => Promise<void>;
+  /** Set when the session ended (inactivity, another device, ...): the app shows the session-ended screen. */
+  sessionEnded: SessionEndedInfo | null;
+  /** Leave the session-ended screen and go to the sign-in screen. */
+  dismissSessionEnded: () => void;
   /** Self-service password change (current password + OTP) dialog. */
   passwordDialogOpen: boolean;
   openPasswordDialog: () => void;
@@ -129,6 +144,18 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     type: 'IDLE_WARNING'
   });
 
+  // Session-ended screen (shown instead of the sign-in screen until the user presses "back to sign in").
+  // Kept in sessionStorage so a reload of the tab still shows why the session ended.
+  const [sessionEnded, setSessionEndedState] = useState<SessionEndedInfo | null>(() => readSessionEnded());
+  const setSessionEnded = (v: SessionEndedInfo | null) => {
+    try { if (v) sessionStorage.setItem(SESSION_ENDED_KEY, JSON.stringify(v)); else sessionStorage.removeItem(SESSION_ENDED_KEY); } catch { /* ignore */ }
+    setSessionEndedState(v);
+  };
+  const dismissSessionEnded = () => {
+    setSessionEnded(null);
+    setSecurityModal(prev => ({ ...prev, isOpen: false }));
+  };
+
   // Timers and Activity Tracking Ref
   const lastActivityRef = useRef<number>(Date.now());
   const idleWarningShownRef = useRef<boolean>(false);
@@ -137,6 +164,17 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     currentUserRef.current = currentUser;
   }, [currentUser]);
+
+  // A new sign-in starts a fresh session: forget any earlier "session ended" notice or idle warning,
+  // so it can never pop up right after the user signs in again.
+  const signedInUid = currentUser?.uid;
+  useEffect(() => {
+    if (!signedInUid) return;
+    lastActivityRef.current = Date.now();
+    idleWarningShownRef.current = false;
+    setSecurityModal({ isOpen: false, type: 'IDLE_WARNING' });
+    setSessionEnded(null);
+  }, [signedInUid]);
 
   // Sync users list with backend
   const fetchUsers = async () => {
@@ -205,7 +243,12 @@ export function AuthProvider({ children }: { children: ReactNode }) {
               return;
             }
           } else {
+            const data = await res.json().catch(() => ({} as any));
             localStorage.removeItem('auth_token');
+            if (data && TERMINAL_CODES.has(data.code)) {
+              updateAccounts(list => list.map(a => (a.token === token ? { ...a, token: null } : a)));
+              setSessionEnded({ type: data.code, messageEn: data.error, messageAr: data.errorAr, at: Date.now() });
+            }
           }
         } catch (e) {
           console.error('Failed to validate session', e);
@@ -273,13 +316,16 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       }
     }, 20000); // 20s heartbeat
 
-    // Local Idle Timer Checker (every 1 second)
-    const timerInterval = setInterval(() => {
+    // Local Idle Timer Checker (every 1 second, and immediately when the tab/window becomes active again,
+    // because browsers throttle timers in background tabs and while the computer sleeps)
+    const checkIdle = () => {
       const now = Date.now();
       const elapsed = now - lastActivityRef.current;
 
       // Check if 15 minutes idle timeout reached
       if (elapsed >= IDLE_TIMEOUT_DURATION_MS) {
+        // End the session on the server too (it may still count it as active), then show the ended screen.
+        apiFetch('/api/auth/logout', { method: 'POST', skipSessionInvalidationEvent: true } as any).catch(() => {});
         handleSessionInvalidation({
           code: 'IDLE_TIMEOUT',
           error: 'Your session has expired due to 15 minutes of inactivity (Idle Timeout). Please log in again.',
@@ -300,11 +346,17 @@ export function AuthProvider({ children }: { children: ReactNode }) {
           messageAr: 'لم يتم رصد أي نشاط منذ فترة. لحماية حسابك، سيتم تسجيل خروجك تلقائياً خلال دقيقتين.'
         });
       }
-    }, 1000);
+    };
+    const timerInterval = setInterval(checkIdle, 1000);
+    const onVisible = () => { if (document.visibilityState === 'visible') checkIdle(); };
+    document.addEventListener('visibilitychange', onVisible);
+    window.addEventListener('focus', checkIdle);
 
     return () => {
       clearInterval(heartbeatInterval);
       clearInterval(timerInterval);
+      document.removeEventListener('visibilitychange', onVisible);
+      window.removeEventListener('focus', checkIdle);
     };
   }, [currentUser]);
 
@@ -363,12 +415,10 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       return;
     }
 
-    setSecurityModal({
-      isOpen: true,
-      type: modalType,
-      messageEn: detail.error,
-      messageAr: detail.errorAr
-    });
+    // The session is over: close any idle warning and show the session-ended screen.
+    idleWarningShownRef.current = false;
+    setSecurityModal({ isOpen: false, type: 'IDLE_WARNING' });
+    setSessionEnded({ type: modalType as SessionEndType, messageEn: detail.error, messageAr: detail.errorAr, at: Date.now() });
   };
 
   const [pendingUser, setPendingUser] = useState<ApplicationUser | null>(null);
@@ -938,6 +988,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       rolesList, userPermissions, hasPermission, canAccessApp, canAccessTeamManagement, refreshRoles: fetchRoles,
       initiateLogin, logout, changePassword, resetUser2FA,
       savedAccounts, switchAccount, addAccount, forgetAccount, logoutAll,
+      sessionEnded, dismissSessionEnded,
       passwordDialogOpen, openPasswordDialog: () => setPasswordDialogOpen(true), closePasswordDialog: () => setPasswordDialogOpen(false),
       adminCreateUser, adminDeleteUser, adminUpdateUser,
       verify2FACode, cancelPendingLogin, pendingUser, pending2FASecret, isFirstTime2FA
@@ -948,7 +999,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
       {/* Global Enterprise Session Security & Inactivity Alert Modal */}
       <SessionSecurityModal
-        isOpen={securityModal.isOpen && Boolean(currentUser)}
+        isOpen={securityModal.isOpen && securityModal.type === 'IDLE_WARNING' && Boolean(currentUser)}
         type={securityModal.type}
         messageEn={securityModal.messageEn}
         messageAr={securityModal.messageAr}

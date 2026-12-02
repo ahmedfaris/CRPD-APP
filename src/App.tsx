@@ -5,6 +5,7 @@ import { NotificationProvider, useNotifications } from './context/NotificationCo
 import { LanguageProvider, useLanguage } from './context/LanguageContext';
 import { ThemeProvider } from './context/ThemeContext';
 import { LoginView } from './components/LoginView';
+import { SessionEndedView } from './components/SessionEndedView';
 import { MetroNavbar } from './components/MetroNavbar';
 import { MetroDashboard } from './components/MetroDashboard';
 import { LasApp } from './components/las/LasApp';
@@ -68,7 +69,7 @@ function AccessDeniedView({ appName, onBackToMetro, onSelectTicket }: AccessDeni
 }
 
 function AppContent() {
-  const { isAuthenticated, currentUser, isAdmin, canAccessTeamManagement, canAccessApp, hasPermission } = useAuth();
+  const { isAuthenticated, sessionEnded, currentUser, isAdmin, canAccessTeamManagement, canAccessApp, hasPermission } = useAuth();
   const { tickets } = useTickets();
   const { t, language, dir } = useLanguage();
 
@@ -101,6 +102,8 @@ function AppContent() {
 
   // If user is not authenticated or undergoing 2FA, show the Login/2FA flow
   if (!isAuthenticated) {
+    // The session ended (inactivity, another device, ...): explain why, then go to sign-in on request.
+    if (sessionEnded) return <SessionEndedView info={sessionEnded} />;
     return <LoginView />;
   }
 
