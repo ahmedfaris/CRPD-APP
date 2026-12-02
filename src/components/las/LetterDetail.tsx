@@ -1,7 +1,7 @@
 // Letters Archive System — one record: details, workflow timeline, files, history and every action.
 import React, { useCallback, useEffect, useState } from 'react';
 import QRCode from 'qrcode';
-import { Printer, QrCode, Download, Eye, Trash2, Reply, Send, CheckCircle2, CornerUpLeft, XCircle, Lock, Archive, Unlock, Paperclip, FileText } from 'lucide-react';
+import { Printer, QrCode, Download, Eye, Trash2, Reply, Send, CheckCircle2, CornerUpLeft, XCircle, Lock, Archive, Unlock, Paperclip, FileText, Tag, Plus, X } from 'lucide-react';
 import {
   useLas, las, openAttachment, Field, Btn, Notice, Modal, UnitSelect, CheckList, FilePicker, PickedFile, Section, StatusBadge, Flags, inputCls,
   typeLabel, pick, URGENCY, CONF, INSTRUCTION, REFERRAL_STATUS, DECISION, MUT_DECISION, REPORT_KIND, REPORT_STATUS, DISPATCH, printHtml, escapeHtml,
@@ -84,6 +84,7 @@ export function LetterDetail({ id, onClose, onChanged }: { key?: React.Key; id: 
       <div className="space-y-4">
         <div className="flex flex-wrap items-center gap-2"><StatusBadge status={l.status} /><Flags l={l} /><span className="text-sm text-slate-700" dir="ltr">{l.unitCode}{l.headOffice ? '-00' : ''}</span></div>
         <h3 className="text-xl font-bold">{l.subject}</h3>
+        <TagEditor letterId={l.id} tags={l.tags || []} canEdit={!!P.tag} onSaved={(tags) => { setL((x: any) => ({ ...x, tags })); onChanged(); }} />
         {msg && <Notice kind="success" onClose={() => setMsg('')}>{msg}</Notice>}
         {error && <Notice kind="error" onClose={() => setError('')}>{error}</Notice>}
 
@@ -325,7 +326,7 @@ export function LetterDetail({ id, onClose, onChanged }: { key?: React.Key; id: 
       {dialog?.kind === 'edit' && <EditDialog letter={l} busy={busy} onClose={() => setDialog(null)} onSubmit={(body) => act(`/letters/${l.id}`, body, tr('حُفظت التعديلات.', 'Changes saved.'), 'PUT')} />}
       {dialog?.kind === 'reply' && (
         <Modal wide title={tr(`جواب على ${l.number}`, `Reply to ${l.number}`)} onClose={() => setDialog(null)}>
-          <OutgoingForm preset={{ replyToLetterId: l.id, scope: l.scope === 'internal' ? 'internal' : 'external', contactId: l.contactId ? String(l.contactId) : '', subject: tr(`جواب: ${l.subject}`, `Re: ${l.subject}`), referenceText: l.externalRefNo ? tr(`إشارة إلى كتابكم المرقم ${l.externalRefNo}${l.externalRefDate ? ` في ${l.externalRefDate}` : ''}`, `With reference to your letter no. ${l.externalRefNo}${l.externalRefDate ? ` dated ${l.externalRefDate}` : ''}`) : '', categoryId: l.categoryId ? String(l.categoryId) : '', unitId: String(l.unitId) }}
+          <OutgoingForm preset={{ replyToLetterId: l.id, scope: l.scope === 'internal' ? 'internal' : 'external', contactId: l.contactId ? String(l.contactId) : '', subject: tr(`جواب: ${l.subject}`, `Re: ${l.subject}`), referenceText: l.externalRefNo ? tr(`إشارة إلى كتابكم المرقم ${l.externalRefNo}${l.externalRefDate ? ` في ${l.externalRefDate}` : ''}`, `With reference to your letter no. ${l.externalRefNo}${l.externalRefDate ? ` dated ${l.externalRefDate}` : ''}`) : '', categoryId: l.categoryId ? String(l.categoryId) : '', unitId: String(l.unitId), tags: l.tags || [] }}
             onDone={(_id, m) => { setDialog(null); setMsg(m); announce(m); load(); onChanged(); }} />
         </Modal>
       )}
@@ -334,6 +335,76 @@ export function LetterDetail({ id, onClose, onChanged }: { key?: React.Key; id: 
 }
 
 // ---- small dialogs ---------------------------------------------------------------------------
+const MAX_TAGS = 15;
+const tagKey = (t: string) => t.toLowerCase().replace(/[\u064B-\u0652\u0640]/g, '').replace(/[أإآٱ]/g, 'ا').replace(/ة/g, 'ه').replace(/ى/g, 'ي');
+const cleanTag = (t: string) => t.replace(/^[#\s]+/, '').replace(/\s+/g, ' ').trim();
+
+/** Tags of the record: each opens the list of records with that tag; users who can see the record add or remove tags. */
+function TagEditor({ letterId, tags, canEdit, onSaved }: { letterId: number; tags: string[]; canEdit: boolean; onSaved: (tags: string[]) => void }) {
+  const { tr, searchTag, announce } = useLas();
+  const [text, setText] = useState('');
+  const [err, setErr] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [options, setOptions] = useState<Array<{ tag: string; count: number }>>([]);
+  const inputId = `las-tag-input-${letterId}`;
+  useEffect(() => { if (canEdit) las('/tags').then(r => { if (r.ok) setOptions(r.data || []); }); }, [canEdit]);
+
+  const save = async (next: string[], said: string) => {
+    setBusy(true);
+    const r = await las(`/letters/${letterId}/tags`, 'PUT', { tags: next });
+    setBusy(false);
+    if (!r.ok) { setErr(r.error || ''); announce(r.error || ''); return false; }
+    setErr(''); onSaved(r.data.tags); announce(said);
+    return true;
+  };
+  const add = async () => {
+    const wanted = text.split(/[,،]/).map(cleanTag).filter(Boolean);
+    if (wanted.length === 0) return;
+    const have = new Set(tags.map(tagKey));
+    const fresh = wanted.filter((t, i) => !have.has(tagKey(t)) && wanted.findIndex(x => tagKey(x) === tagKey(t)) === i);
+    if (fresh.length === 0) { setErr(tr('هذا الوسم موجود على السجل.', 'The record already has this tag.')); return; }
+    if (fresh.some(t => t.length > 40)) { setErr(tr('الوسم طويل؛ 40 حرفاً كحد أقصى.', 'A tag can be at most 40 characters.')); return; }
+    if (tags.length + fresh.length > MAX_TAGS) { setErr(tr(`يمكن إضافة ${MAX_TAGS} وسماً كحد أقصى للسجل.`, `A record can have at most ${MAX_TAGS} tags.`)); return; }
+    if (await save([...tags, ...fresh], tr(`أُضيف الوسم: ${fresh.join('، ')}`, `Tag added: ${fresh.join(', ')}`))) setText('');
+  };
+  const remove = (t: string) => save(tags.filter(x => x !== t), tr(`أُزيل الوسم: ${t}`, `Tag removed: ${t}`));
+
+  if (!canEdit && tags.length === 0) return null;
+  return (
+    <div className="space-y-2" data-testid="tag-editor">
+      <div className="flex flex-wrap items-center gap-1.5">
+        <span className="inline-flex items-center gap-1 text-sm font-bold text-slate-800"><Tag className="w-4 h-4" aria-hidden="true" />{tr('الوسوم:', 'Tags:')}</span>
+        {tags.length === 0 && <span className="text-sm text-slate-700">{tr('لا توجد وسوم بعد.', 'No tags yet.')}</span>}
+        <ul className="flex flex-wrap gap-1.5" aria-label={tr('وسوم السجل', 'Record tags')}>
+          {tags.map(t => (
+            <li key={t} className="inline-flex items-center rounded-full border border-teal-700 bg-teal-50 text-teal-900 text-sm font-bold">
+              <button type="button" onClick={() => searchTag(t)} data-tag={t} title={tr(`عرض كل السجلات بالوسم «${t}»`, `Show every record tagged "${t}"`)}
+                className="px-2.5 py-0.5 rounded-full hover:underline focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-700"><span aria-hidden="true">#</span>{t}</button>
+              {canEdit && (
+                <button type="button" onClick={() => remove(t)} disabled={busy} aria-label={tr(`إزالة الوسم ${t}`, `Remove tag ${t}`)}
+                  className="me-1 p-0.5 rounded-full hover:bg-teal-200 focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-700 disabled:opacity-50"><X className="w-3.5 h-3.5" aria-hidden="true" /></button>
+              )}
+            </li>
+          ))}
+        </ul>
+      </div>
+      {canEdit && tags.length < MAX_TAGS && (
+        <form className="flex flex-wrap items-end gap-2" onSubmit={e => { e.preventDefault(); add(); }}>
+          <div className="flex-1 min-w-[200px] max-w-sm">
+            <label htmlFor={inputId} className="sr-only">{tr('وسم جديد', 'New tag')}</label>
+            <input id={inputId} type="text" list={`${inputId}-opts`} value={text} onChange={e => { setText(e.target.value); setErr(''); }} maxLength={200} autoComplete="off"
+              placeholder={tr('أضف وسماً (افصل بين عدة وسوم بفاصلة)', 'Add a tag (separate several with commas)')} aria-describedby={err ? `${inputId}-err` : undefined}
+              className={`${inputCls} min-h-[38px] py-1.5 text-sm`} data-testid="tag-input" />
+            <datalist id={`${inputId}-opts`}>{options.filter(o => !tags.some(t => tagKey(t) === tagKey(o.tag))).map(o => <option key={o.tag} value={o.tag} />)}</datalist>
+          </div>
+          <Btn type="submit" disabled={busy || !cleanTag(text)} className="min-h-[38px]"><Plus className="w-4 h-4" aria-hidden="true" />{tr('إضافة وسم', 'Add tag')}</Btn>
+        </form>
+      )}
+      {err && <p id={`${inputId}-err`} role="alert" className="text-sm font-semibold text-red-800">{err}</p>}
+    </div>
+  );
+}
+
 function TextDialog({ title, label, hint, required, withFiles, onlyFiles, busy, onClose, onSubmit }: { title: string; label: string; hint?: string; required?: boolean; withFiles?: boolean; onlyFiles?: boolean; busy: boolean; onClose: () => void; onSubmit: (text: string, files: PickedFile[]) => void }) {
   const { tr } = useLas();
   const [text, setText] = useState('');

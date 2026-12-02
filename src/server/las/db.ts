@@ -140,6 +140,8 @@ CREATE INDEX IF NOT EXISTS idx_las_letters_unit ON las_letters(unit_id);
 CREATE INDEX IF NOT EXISTS idx_las_letters_status ON las_letters(status);
 CREATE INDEX IF NOT EXISTS idx_las_letters_archived ON las_letters(archived_at);
 CREATE INDEX IF NOT EXISTS idx_las_letters_contact ON las_letters(contact_id, external_ref_no);
+-- Tags (وسوم): free keywords users add to a record to find it later.
+ALTER TABLE las_letters ADD COLUMN IF NOT EXISTS tags JSONB NOT NULL DEFAULT '[]'::jsonb;
 
 CREATE TABLE IF NOT EXISTS las_attachments (
   id SERIAL PRIMARY KEY,

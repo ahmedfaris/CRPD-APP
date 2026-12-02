@@ -253,4 +253,30 @@ check('-00 codes are reserved', (await L('PUT', `/units/${D102}`, 'admin', { cod
 await L('PUT', `/units/${D102}`, 'admin', { active: false });
 check('deactivated unit cannot receive new letters, records stay', (await L('POST', '/letters/outgoing', 'emp', { unitId: D1, scope: 'internal', toUnitIds: [D102], subject: 'x' })).s === 400);
 check('folders created for units and year', (await L('POST', '/folders/sync', 'admin')).d.data.created > 0);
+
+console.log('\n=== tags (وسوم) ===');
+const tg = await L('POST', '/letters/incoming', 'clerk', incoming({ subject: 'كتاب بوسوم', tags: ['شكاوى المواطنين', '#عاجل', 'عاجل ', '  '] }));
+check('tags given at registration are saved, cleaned and de-duplicated', tg.s === 201 && JSON.stringify((await L('GET', `/letters/${tg.d.data.id}`, 'clerk')).d.data.tags) === JSON.stringify(['شكاوى المواطنين', 'عاجل']));
+const tgId = tg.d.data.id;
+const put = (k, id, tags) => L('PUT', `/letters/${id}/tags`, k, { tags });
+check('add and remove tags', (await put('clerk', tgId, ['شكاوى المواطنين', 'متابعة الوزارة'])).d?.data?.tags?.join('|') === 'شكاوى المواطنين|متابعة الوزارة');
+check('exact tag search ignores ى/ي and أ/ا and #', (await L('GET', '/letters?tag=' + encodeURIComponent('#شكاوي المواطنين'), 'clerk')).d.data.some(x => x.id === tgId));
+check('tag search does not match a partial tag', !(await L('GET', '/letters?tag=' + encodeURIComponent('شكاوى'), 'clerk')).d.data.some(x => x.id === tgId));
+check('quick search finds tags too', (await L('GET', '/letters?q=' + encodeURIComponent('متابعة الوزارة'), 'clerk')).d.data.some(x => x.id === tgId));
+check('list rows carry their tags', (await L('GET', '/letters?tag=' + encodeURIComponent('متابعة الوزارة'), 'clerk')).d.data.find(x => x.id === tgId)?.tags?.length === 2);
+check('more than 15 tags rejected', (await put('clerk', tgId, Array.from({ length: 16 }, (_, i) => 'وسم ' + i))).s === 400);
+check('tag longer than 40 characters rejected', (await put('clerk', tgId, ['x'.repeat(41)])).s === 400);
+check('tags must be a list of text', (await put('clerk', tgId, 'abc')).s === 400 && (await put('clerk', tgId, [5])).s === 400);
+check('markup characters rejected', (await put('clerk', tgId, ['<b>'])).s === 400);
+check('someone who cannot see the record cannot tag it', (await put('clerk2', tgId, ['x'])).s === 403);
+const tgHist = (await L('GET', `/letters/${tgId}`, 'clerk')).d.data.history || [];
+check('tag changes are in the record history', tgHist.some(h => h.action === 'EditTags' && JSON.stringify(h.details).includes('متابعة الوزارة')));
+check('closed records can still be tagged', (await L('POST', `/letters/${tgId}/close`, 'clerk', {})).s === 200 && (await put('clerk', tgId, ['شكاوى المواطنين', 'مغلق'])).s === 200);
+await put('clerk', sens.id, ['سري-خاص']);
+const sugClerk = (await L('GET', '/tags', 'clerk')).d.data.map(x => x.tag);
+const sugOther = (await L('GET', '/tags', 'clerk2')).d.data.map(x => x.tag);
+check('tag suggestions list tags in use', sugClerk.includes('شكاوى المواطنين') && sugClerk.includes('سري-خاص'), sugClerk);
+check('tag suggestions never reveal tags of records the user cannot see', !sugOther.includes('سري-خاص') && !sugOther.includes('شكاوى المواطنين'), sugOther);
+check('tag suggestions can be filtered', (await L('GET', '/tags?q=' + encodeURIComponent('شكاوي'), 'clerk')).d.data.every(x => x.tag.includes('شكاوى')));
+
 console.log(`\n${pass} passed, ${fail} failed`);

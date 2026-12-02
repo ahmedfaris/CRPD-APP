@@ -9,7 +9,7 @@ import {
 import { q, q1 } from './db.ts';
 import {
   h, bad, forbidden, notFound, HttpError, str, day, int, oneOf, idList, uidList, paramId, camel,
-  LETTER_SELECT, loadLetter, READ_ONLY_STATUSES, URGENCIES, CONFIDENTIALITIES, isConfidential,
+  LETTER_SELECT, loadLetter, READ_ONLY_STATUSES, URGENCIES, CONFIDENTIALITIES, isConfidential, tagList, tagKey,
 } from './http.ts';
 import { fileCapturedDoc } from './capture/routes.ts';
 
@@ -100,6 +100,7 @@ router.post('/letters/incoming', h(async (ctx, req, res) => {
   }
   const defaults = await categoryDefaults(categoryId, received);
   const onBehalf = actingFor(ctx, unit.id, r => r.role === 'clerk' || HEAD_ROLES.includes(r.role));
+  const initialTags = tagList(b.tags);
   const row = await q1<any>(
     `INSERT INTO las_letters (archive_type, direction, scope, unit_id, unit_code, head_office, subject, summary, category_id, urgency,
        confidentiality, status, letter_date, received_or_sent_date, external_ref_no, external_ref_date, contact_id, due_date,
@@ -110,6 +111,7 @@ router.post('/letters/incoming', h(async (ctx, req, res) => {
       confidentiality, day(b.letterDate, 'Letter date'), received, externalRefNo, day(b.externalRefDate, "Sender's reference date"), contactId,
       day(b.dueDate, 'Due date') || defaults.due, JSON.stringify(location(b.physicalLocation)), defaults.retention, int(b.caseId, 'Case'),
       int(b.pagesCount, 'Number of pages'), int(b.attachmentsCount, 'Number of attachments'), JSON.stringify(uidList(b.namedUserUids, 'Named recipients')), ctx.uid, ctx.name]);
+  if (initialTags.length) await q('UPDATE las_letters SET tags = $1::jsonb WHERE id = $2', [JSON.stringify(initialTags), row.id]);
   await stampArchived(ctx, row.id, onBehalf, 'upload');
   const number = await issueNumber(ctx, row.id, 'IN', unit.id, !!b.headOffice);
   let letter = await q1<any>(`${LETTER_SELECT} WHERE l.id = $1`, [row.id]);
@@ -172,6 +174,7 @@ router.post('/letters/outgoing', h(async (ctx, req, res) => {
   const v = readOutgoing(ctx, b);
   let replyTo: any = null;
   if (b.replyToLetterId) replyTo = await loadLetter(ctx, int(b.replyToLetterId, 'Reply-to letter', true)!);
+  const initialTags = tagList(b.tags);
   const row = await q1<any>(
     `INSERT INTO las_letters (archive_type, direction, scope, is_memo, unit_id, unit_code, head_office, drafting_unit_id, subject, summary, body,
        category_id, urgency, confidentiality, status, contact_id, to_unit_ids, cc_unit_ids, cc_contact_ids, named_user_uids, reference_text,
@@ -180,6 +183,7 @@ router.post('/letters/outgoing', h(async (ctx, req, res) => {
     [v.scope, v.isMemo && v.scope === 'internal', unit.id, unit.code, !!b.headOffice, draftingUnit, v.subject, v.summary, v.body, v.categoryId, v.urgency,
       v.confidentiality, v.contactId, JSON.stringify(v.toUnitIds), JSON.stringify(v.ccUnitIds), JSON.stringify(v.ccContactIds),
       JSON.stringify(v.namedUserUids), v.referenceText, replyTo?.id || null, replyTo?.case_id || int(b.caseId, 'Case'), ctx.uid, ctx.name]);
+  if (initialTags.length) await q('UPDATE las_letters SET tags = $1::jsonb WHERE id = $2', [JSON.stringify(initialTags), row.id]);
   const letter = await q1<any>(`${LETTER_SELECT} WHERE l.id = $1`, [row.id]);
   if (b.basedOnLetterId) {
     const base = await loadLetter(ctx, int(b.basedOnLetterId, 'Source record', true)!);
@@ -389,6 +393,41 @@ router.put('/letters/:id', h(async (ctx, req, res) => {
   res.json({ success: true, data: camel(await q1<any>(`${LETTER_SELECT} WHERE l.id = $1`, [l.id])) });
 }));
 
+// Tags (وسوم): anyone who can see the record can tag it, also after it is closed or archived —
+// tags only help finding records and never change their content. Every change is audited.
+router.put('/letters/:id/tags', h(async (ctx, req, res) => {
+  const l = await loadLetter(ctx, paramId(req.params.id));
+  if (l.status === 'Cancelled') throw bad('Cancelled records cannot be tagged.');
+  const tags = tagList(req.body?.tags);
+  const before: string[] = Array.isArray(l.tags) ? l.tags : [];
+  const keys = (a: string[]) => new Set(a.map(tagKey));
+  const bk = keys(before), ak = keys(tags);
+  const added = tags.filter(t => !bk.has(tagKey(t))), removed = before.filter(t => !ak.has(tagKey(t)));
+  if (added.length === 0 && removed.length === 0 && before.join('\u0000') === tags.join('\u0000')) return res.json({ success: true, data: { tags } });
+  await q('UPDATE las_letters SET tags = $1::jsonb, last_modified_by = $2, last_modified_at = now() WHERE id = $3', [JSON.stringify(tags), ctx.uid, l.id]);
+  await audit(ctx, 'EditTags', 'Letter', l.id, l.number, { added, removed }, failClosed(l));
+  res.json({ success: true, data: { tags } });
+}));
+
+// Tag suggestions: tags used on records this user can see, most used first.
+router.get('/tags', h(async (ctx, req, res) => {
+  const text = str((req.query as any).q, 'Search text', 40)?.replace(/^#/, '').trim() || '';
+  const params: any[] = [];
+  const rows = await q<any>(`${LETTER_SELECT} WHERE ${accessPrefilter(ctx, params)} AND jsonb_array_length(l.tags) > 0 ORDER BY l.id DESC LIMIT 5000`, params);
+  const counts = new Map<string, { tag: string; count: number }>();
+  const want = tagKey(text);
+  for (const r of rows) {
+    if (!canView(ctx, r)) continue;
+    for (const t of (r.tags || []) as string[]) {
+      const k = tagKey(t);
+      if (want && !k.includes(want)) continue;
+      const c = counts.get(k); if (c) c.count++; else counts.set(k, { tag: t, count: 1 });
+    }
+  }
+  const data = [...counts.values()].sort((a, b) => b.count - a.count || a.tag.localeCompare(b.tag, 'ar')).slice(0, 50);
+  res.json({ success: true, data });
+}));
+
 router.post('/letters/:id/close', h(async (ctx, req, res) => {
   const l = await loadLetter(ctx, paramId(req.params.id));
   if (!l.number) throw bad('Only registered records can be closed.');
@@ -588,11 +627,13 @@ router.post('/mutalaa', h(async (ctx, req, res) => {
   if (!memberUnits(ctx).has(unit.id) && !registryUnits(ctx).has(unit.id)) throw forbidden('You can only submit a mutala\'a from your own unit.');
   const addressed = unitOf(ctx, int(b.addressedUnitId, 'Addressed official', true)!, 'Addressed official');
   if (!ancestors(ctx, unit.id).includes(addressed.id)) throw bad('A mutala\'a goes up the chain: address it to the head of your unit or of a unit above it.');
+  const initialTags = tagList(b.tags);
   const row = await q1<any>(
     `INSERT INTO las_letters (archive_type, unit_id, unit_code, subject, summary, category_id, urgency, confidentiality, status, named_user_uids, case_id, created_by_uid, created_by_name)
      VALUES ('mutalaa',$1,$2,$3,$4,$5,$6,$7,'Draft',$8::jsonb,$9,$10,$11) RETURNING id`,
     [unit.id, unit.code, str(b.subject, 'Subject', 500, true), str(b.summary, 'Summary', 4000), int(b.categoryId, 'Category'), oneOf(b.urgency, 'Urgency', URGENCIES, 'Normal'),
       oneOf(b.confidentiality, 'Confidentiality', CONFIDENTIALITIES, 'Normal'), JSON.stringify(uidList(b.namedUserUids, 'Named recipients')), int(b.caseId, 'Case'), ctx.uid, ctx.name]);
+  if (initialTags.length) await q('UPDATE las_letters SET tags = $1::jsonb WHERE id = $2', [JSON.stringify(initialTags), row.id]);
   await q(`INSERT INTO las_mutalaa_details (letter_id, addressed_unit_id, background, analysis, recommendation) VALUES ($1,$2,$3,$4,$5)`,
     [row.id, addressed.id, str(b.background, 'Background', 20000), str(b.analysis, 'Analysis', 20000), str(b.recommendation, 'Recommendation', 20000, true)]);
   const letter = await q1<any>(`${LETTER_SELECT} WHERE l.id = $1`, [row.id]);
@@ -697,11 +738,13 @@ router.post('/reports', h(async (ctx, req, res) => {
   const kind = oneOf(b.reportKind, 'Report kind', REPORT_KINDS);
   const from = day(b.periodFrom, 'Period from'); const to = day(b.periodTo, 'Period to');
   if (from && to && to < from) throw bad('The period end must be after its start.');
+  const initialTags = tagList(b.tags);
   const row = await q1<any>(
     `INSERT INTO las_letters (archive_type, unit_id, unit_code, subject, summary, category_id, urgency, confidentiality, status, letter_date, named_user_uids, created_by_uid, created_by_name)
      VALUES ('report',$1,$2,$3,$4,$5,'Normal',$6,'Draft',$7,$8::jsonb,$9,$10) RETURNING id`,
     [unit.id, unit.code, str(b.title, 'Title', 500, true), str(b.summary, 'Summary', 4000), int(b.categoryId, 'Category'),
       oneOf(b.confidentiality, 'Confidentiality', CONFIDENTIALITIES, 'Normal'), baghdadToday(), JSON.stringify(uidList(b.namedUserUids, 'Named recipients')), ctx.uid, ctx.name]);
+  if (initialTags.length) await q('UPDATE las_letters SET tags = $1::jsonb WHERE id = $2', [JSON.stringify(initialTags), row.id]);
   await q(`INSERT INTO las_report_details (letter_id, report_kind, period_from, period_to, authors, recipients, keywords) VALUES ($1,$2,$3,$4,$5,$6,$7)`,
     [row.id, kind, from, to, str(b.authors, 'Authors', 500), str(b.recipients, 'Recipients', 500), str(b.keywords, 'Keywords', 500)]);
   await q('INSERT INTO las_report_versions (letter_id, version, status, by_uid, by_name) VALUES ($1,1,$2,$3,$4)', [row.id, 'draft', ctx.uid, ctx.name]);
@@ -789,6 +832,7 @@ router.get('/letters/:id', h(async (ctx, req, res) => {
     reopen: ctx.isSysAdmin && ['Closed', 'Archived'].includes(l.status),
     dispatch: l.direction === 'OUT' && l.scope === 'external' && !!l.number && !READ_ONLY_STATUSES.includes(l.status) && mine.has(l.unit_id),
     attach: !READ_ONLY_STATUSES.includes(l.status) && (l.created_by_uid === ctx.uid || mine.has(l.unit_id)),
+    tag: l.status !== 'Cancelled',
     reply: l.direction === 'IN' && OPEN_FOLLOWUP.includes(l.status),
     opinion: !!mut && l.status === 'Awaiting approval' && mut.current_level_unit_id !== mut.addressed_unit_id && exact.has(mut.current_level_unit_id),
     directive: !!mut && l.status === 'Awaiting approval' && mut.current_level_unit_id === mut.addressed_unit_id && exact.has(mut.addressed_unit_id),
@@ -837,6 +881,8 @@ router.get('/letters', h(async (ctx, req, res) => {
   if (p.reportKind) add('l.id IN (SELECT letter_id FROM las_report_details WHERE report_kind = ?)', oneOf(p.reportKind, 'Report kind', REPORT_KINDS));
   if (p.overdue === '1') { params.push(baghdadToday()); where.push(`l.due_date < $${params.length}::date AND l.status IN ('Registered','Referred','In progress')`); }
   if (p.number) add('l.number = ?', str(p.number, 'Number', 80));
+  // Exact tag (Arabic spelling variants and letter case ignored).
+  if (p.tag) add(`EXISTS (SELECT 1 FROM jsonb_array_elements_text(l.tags) t WHERE las_norm(lower(t)) = las_norm(lower(?)))`, str(p.tag, 'Tag', 40)!.replace(/^#/, '').trim());
   // A scanned record label (QR "LAS1|REC|<number>") searches for that number.
   const text = str(p.q, 'Search text', 200)?.replace(/^LAS1\|REC\|/, '') || null;
   if (text) {
@@ -844,7 +890,9 @@ router.get('/letters', h(async (ctx, req, res) => {
     // and the OCR text of scanned files (an internal copy searches its sender's files).
     params.push(`%${text}%`);
     const n = `$${params.length}`;
-    where.push(`(l.number ILIKE ${n} OR l.external_ref_no ILIKE ${n} OR las_norm(l.subject) LIKE las_norm(${n}) OR las_norm(l.summary) LIKE las_norm(${n}) OR las_norm(l.body) LIKE las_norm(${n})
+    where.push(`(l.number ILIKE ${n} OR l.external_ref_no ILIKE ${n}
+      OR EXISTS (SELECT 1 FROM jsonb_array_elements_text(l.tags) t WHERE las_norm(lower(t)) LIKE las_norm(lower(${n})))
+      OR las_norm(l.subject) LIKE las_norm(${n}) OR las_norm(l.summary) LIKE las_norm(${n}) OR las_norm(l.body) LIKE las_norm(${n})
       OR l.contact_id IN (SELECT id FROM las_contacts WHERE las_norm(name) LIKE las_norm(${n}))
       OR l.id IN (SELECT letter_id FROM las_report_details WHERE las_norm(keywords) LIKE las_norm(${n}))
       OR l.id IN (SELECT letter_id FROM las_mutalaa_details WHERE las_norm(recommendation) LIKE las_norm(${n}) OR las_norm(background) LIKE las_norm(${n}))
@@ -863,7 +911,7 @@ router.get('/letters', h(async (ctx, req, res) => {
       subject: l.subject, categoryId: l.category_id, urgency: l.urgency, confidentiality: l.confidentiality, status: l.status, letterDate: l.letter_date,
       receivedOrSentDate: l.received_or_sent_date, externalRefNo: l.external_ref_no, contactId: l.contact_id, contactName: contacts.get(l.contact_id) || null,
       dueDate: l.due_date, archivedAt: l.archived_at, archivedByName: l.archived_by_name, createdByName: l.created_by_name, createdAt: l.created_at,
-      folderPath: l.folder_path, caseId: l.case_id, toUnitIds: l.to_unit_ids, sourceLetterId: l.source_letter_id,
+      folderPath: l.folder_path, caseId: l.case_id, tags: l.tags || [], toUnitIds: l.to_unit_ids, sourceLetterId: l.source_letter_id,
       overdue: !!l.due_date && l.due_date < baghdadToday() && OPEN_FOLLOWUP.includes(l.status),
     })),
   });

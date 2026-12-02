@@ -2,7 +2,7 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { Search, Download, Printer, RefreshCw, Folder, Trash2, ShieldCheck } from 'lucide-react';
 import {
-  useLas, las, Field, Btn, Notice, UnitSelect, Section, StatusBadge, Flags, inputCls, typeLabel, pick, downloadCsv, printHtml, escapeHtml,
+  useLas, las, Field, Btn, Notice, UnitSelect, Section, StatusBadge, Flags, TagChips, inputCls, typeLabel, pick, downloadCsv, printHtml, escapeHtml,
   STATUS_LABELS, URGENCY, INSTRUCTION, ROLE, REPORT_KIND, CONTACT_TYPE, UNIT_TYPE,
 } from './ui';
 
@@ -98,7 +98,7 @@ function LetterLinkText({ id, text }: { id: number; text: string }) {
 // Mailboxes: browse incoming (وارد) or outgoing (صادر) official letters
 // =======================================================================================
 export function MailboxView({ direction, refreshKey }: { direction: 'IN' | 'OUT'; refreshKey: number }) {
-  const { tr, ar, fmtDate, me, unitName } = useLas();
+  const { tr, ar, fmtDate, me, unitName, searchTag } = useLas();
   const isIn = direction === 'IN';
   const [scope, setScope] = useState<'' | 'external' | 'internal'>('');
   const [status, setStatus] = useState<'' | 'open' | 'closed'>('open');
@@ -132,8 +132,8 @@ export function MailboxView({ direction, refreshKey }: { direction: 'IN' | 'OUT'
     ? (l.scope === 'internal' ? (l.externalRefNo ? tr(`من ${l.externalRefNo}`, `from ${l.externalRefNo}`) : '') : (l.contactName || ''))
     : (l.scope === 'internal' ? (l.toUnitIds || []).map((id: number) => unitName(id)).join('، ') : (l.contactName || ''));
   const exportCsv = () => rows && downloadCsv(`${isIn ? 'incoming' : 'outgoing'}-${me.today}.csv`,
-    ['Number', 'Scope', 'Unit', isIn ? 'From' : 'To', 'Subject', isIn ? 'Sender ref' : 'Reference', 'Date', 'Status', 'Urgency', 'Due'],
-    rows.map(l => [l.number || 'Draft', l.scope, l.unitCode, party(l), l.subject, l.externalRefNo, l.letterDate || (l.archivedAt || l.createdAt || '').slice(0, 10), l.status, l.urgency, l.dueDate]));
+    ['Number', 'Scope', 'Unit', isIn ? 'From' : 'To', 'Subject', isIn ? 'Sender ref' : 'Reference', 'Date', 'Status', 'Urgency', 'Due', 'Tags'],
+    rows.map(l => [l.number || 'Draft', l.scope, l.unitCode, party(l), l.subject, l.externalRefNo, l.letterDate || (l.archivedAt || l.createdAt || '').slice(0, 10), l.status, l.urgency, l.dueDate, (l.tags || []).join('، ')]));
 
   return (
     <div className="space-y-4">
@@ -152,7 +152,7 @@ export function MailboxView({ direction, refreshKey }: { direction: 'IN' | 'OUT'
         </div>
         <div className="grid grid-cols-1 sm:grid-cols-4 gap-3 items-end">
           <div className="sm:col-span-2">
-            <Field label={tr('بحث', 'Search')} hint={tr('الرقم، الموضوع، الجهة، أو نص الكتاب الممسوح.', 'Number, subject, party, or text of the scan.')}>
+            <Field label={tr('بحث', 'Search')} hint={tr('الرقم، الموضوع، الجهة، الوسم، أو نص الكتاب الممسوح.', 'Number, subject, party, tag, or text of the scan.')}>
               {(p) => <input {...p} type="search" value={q} onChange={e => setQ(e.target.value)} className={inputCls} />}
             </Field>
           </div>
@@ -184,6 +184,7 @@ export function MailboxView({ direction, refreshKey }: { direction: 'IN' | 'OUT'
             <tbody>{rows.map(l => (
               <tr key={l.id} className="border-b border-slate-200">
                 <td className={td}><LetterLink id={l.id} number={l.number} subject={l.subject} />
+                  <TagChips tags={l.tags} onPick={searchTag} className="mt-1" />
                   <div className="text-slate-700">{l.scope === 'internal' ? (isIn ? tr('وارد داخلي', 'Internal') : tr('صادر داخلي', 'Internal')) : (isIn ? tr('وارد خارجي', 'External') : tr('صادر خارجي', 'External'))}{l.isMemo ? tr(' — مذكرة', ' — memo') : ''}</div></td>
                 <td className={td}>{party(l) || '—'}{isIn && l.scope === 'external' && l.externalRefNo ? <div className="text-slate-700">{tr('رقم كتابهم', 'Their ref')}: {l.externalRefNo}</div> : null}</td>
                 <td className={td} dir="ltr"><span className="block text-start">{l.unitCode}</span></td>
@@ -198,9 +199,9 @@ export function MailboxView({ direction, refreshKey }: { direction: 'IN' | 'OUT'
   );
 }
 
-export function ArchiveView({ refreshKey, focusSearch }: { refreshKey: number; focusSearch: number }) {
+export function ArchiveView({ refreshKey, focusSearch, tagSearch }: { refreshKey: number; focusSearch: number; tagSearch?: { tag: string; n: number } | null }) {
   const { tr, ar, categories, contacts, fmtDate, me } = useLas();
-  const [f, setF] = useState<any>({ q: '', type: '', direction: '', scope: '', unitId: '', categoryId: '', status: '', urgency: '', from: '', to: '', contactId: '', reportKind: '', overdue: false });
+  const [f, setF] = useState<any>({ q: '', tag: tagSearch?.tag || '', type: '', direction: '', scope: '', unitId: '', categoryId: '', status: '', urgency: '', from: '', to: '', contactId: '', reportKind: '', overdue: false });
   const [rows, setRows] = useState<any[] | null>(null);
   const [err, setErr] = useState('');
   const [view, setView] = useState<'list' | 'folders'>('list');
@@ -216,10 +217,21 @@ export function ArchiveView({ refreshKey, focusSearch }: { refreshKey: number; f
     setErr(''); setRows(r.data);
   }, [f]);
   useEffect(() => { run(); }, [refreshKey]); // eslint-disable-line react-hooks/exhaustive-deps
+  // A tag picked elsewhere (record screen, mailboxes): show only the records carrying it.
+  useEffect(() => {
+    if (!tagSearch) return;
+    const next = { ...Object.fromEntries(Object.keys(f).map(k => [k, k === 'overdue' ? false : ''])), tag: tagSearch.tag };
+    setF(next); setRows(null); run(next);
+  }, [tagSearch?.n]); // eslint-disable-line react-hooks/exhaustive-deps
+  const pickTag = (t: string) => { const next = { ...f, tag: t }; setF(next); setRows(null); run(next); };
+
+  // Tag suggestions (tags already used on records this user can see).
+  const [tagOptions, setTagOptions] = useState<Array<{ tag: string; count: number }>>([]);
+  useEffect(() => { las('/tags').then(r => { if (r.ok) setTagOptions(r.data || []); }); }, [refreshKey]);
 
   const exportCsv = () => rows && downloadCsv(`archive-${me.today}.csv`,
-    ['Number', 'Type', 'Unit', 'Subject', 'Party', 'Sender ref', 'Letter date', 'Status', 'Urgency', 'Confidentiality', 'Due', 'Archived by', 'Archived at', 'Folder'],
-    rows.map(l => [l.number, typeLabel(l, false), l.unitCode, l.subject, l.contactName, l.externalRefNo, l.letterDate, l.status, l.urgency, l.confidentiality, l.dueDate, l.archivedByName, l.archivedAt, l.folderPath]));
+    ['Number', 'Type', 'Unit', 'Subject', 'Party', 'Sender ref', 'Letter date', 'Status', 'Urgency', 'Confidentiality', 'Due', 'Archived by', 'Archived at', 'Folder', 'Tags'],
+    rows.map(l => [l.number, typeLabel(l, false), l.unitCode, l.subject, l.contactName, l.externalRefNo, l.letterDate, l.status, l.urgency, l.confidentiality, l.dueDate, l.archivedByName, l.archivedAt, l.folderPath, (l.tags || []).join('، ')]));
 
   // Folder view: the same records grouped by their archive folder (unit / year / type / direction / month).
   const folders = useMemo(() => {
@@ -231,9 +243,31 @@ export function ArchiveView({ refreshKey, focusSearch }: { refreshKey: number; f
   return (
     <div className="space-y-4">
       <form role="search" aria-label={tr('البحث في الأرشيف', 'Search the archive')} onSubmit={e => { e.preventDefault(); run(); }} className="las-card bg-white border border-slate-300 rounded-xl p-4 space-y-3">
-        <Field label={tr('بحث سريع', 'Quick search')} hint={tr('الرقم، الموضوع، الجهة، أو امسح رمز QR من الملصق. البحث لا يفرّق بين أ/ا و ة/ه و ى/ي.', 'Number, subject, party, or scan the label QR code. Arabic spelling variants are matched.')}>
-          {(p) => <input {...p} ref={searchRef} type="search" value={f.q} onChange={e => set({ q: e.target.value })} className={inputCls} />}
-        </Field>
+        <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+          <div className="md:col-span-2">
+            <Field label={tr('بحث سريع', 'Quick search')} hint={tr('الرقم، الموضوع، الجهة، الوسم، أو امسح رمز QR من الملصق. البحث لا يفرّق بين أ/ا و ة/ه و ى/ي.', 'Number, subject, party, tag, or scan the label QR code. Arabic spelling variants are matched.')}>
+              {(p) => <input {...p} ref={searchRef} type="search" value={f.q} onChange={e => set({ q: e.target.value })} className={inputCls} />}
+            </Field>
+          </div>
+          <Field label={tr('الوسم', 'Tag')} hint={tr('السجلات التي تحمل هذا الوسم بالضبط.', 'Records carrying exactly this tag.')}>
+            {(p) => <>
+              <input {...p} type="search" list="las-tag-options" value={f.tag} onChange={e => set({ tag: e.target.value })} className={inputCls} data-testid="tag-filter" autoComplete="off" />
+              <datalist id="las-tag-options">{tagOptions.map(o => <option key={o.tag} value={o.tag}>{tr(`${o.count} سجل`, `${o.count} records`)}</option>)}</datalist>
+            </>}
+          </Field>
+        </div>
+        {tagOptions.length > 0 && (
+          <div>
+            <p className="text-sm font-semibold mb-1" id="las-popular-tags">{tr('الوسوم الأكثر استخداماً', 'Most used tags')}</p>
+            <ul className="flex flex-wrap gap-1" aria-labelledby="las-popular-tags">
+              {tagOptions.slice(0, 12).map(o => (
+                <li key={o.tag}><button type="button" onClick={() => pickTag(o.tag)} aria-pressed={f.tag === o.tag}
+                  className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-full border text-xs font-bold focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-700 ${f.tag === o.tag ? 'bg-teal-800 text-white border-teal-900' : 'bg-teal-50 text-teal-900 border-teal-700 hover:bg-teal-100'}`}>
+                  <span><span aria-hidden="true">#</span>{o.tag}</span><span className="font-normal">({o.count})</span></button></li>
+              ))}
+            </ul>
+          </div>
+        )}
         <details>
           <summary className="cursor-pointer font-bold text-sm min-h-[36px] flex items-center focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-700 rounded">{tr('بحث متقدم', 'Advanced search')}</summary>
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 mt-3">
@@ -266,7 +300,7 @@ export function ArchiveView({ refreshKey, focusSearch }: { refreshKey: number; f
             <thead><tr className="border-b border-slate-400 bg-slate-100"><th scope="col" className={th}>{tr('الرقم والموضوع', 'Number and subject')}</th><th scope="col" className={th}>{tr('النوع', 'Type')}</th><th scope="col" className={th}>{tr('الجهة', 'Party')}</th><th scope="col" className={th}>{tr('التاريخ', 'Date')}</th><th scope="col" className={th}>{tr('الحالة', 'Status')}</th></tr></thead>
             <tbody>{rows.map(l => (
               <tr key={l.id} className="border-b border-slate-200">
-                <td className={td}><LetterLink id={l.id} number={l.number} subject={l.subject} /></td>
+                <td className={td}><LetterLink id={l.id} number={l.number} subject={l.subject} /><TagChips tags={l.tags} onPick={pickTag} className="mt-1" /></td>
                 <td className={td}>{typeLabel(l, ar)}<div className="text-slate-700" dir="ltr">{l.unitCode}</div></td>
                 <td className={td}>{l.contactName || l.externalRefNo || '—'}</td>
                 <td className={td}>{fmtDate(l.letterDate || (l.archivedAt || l.createdAt || '').slice(0, 10))}{l.dueDate ? <div className="text-slate-700">{tr('الموعد', 'Due')}: {fmtDate(l.dueDate)}</div> : null}</td>

@@ -1,7 +1,7 @@
 // Letters Archive System — shared state, API helper, labels and accessible UI building blocks.
 // Accessibility (section 5): every field has a visible label, status is never colour alone,
 // focus is always visible, targets are at least 40px high, and text follows the page language.
-import React, { createContext, useContext, useEffect, useId, useRef } from 'react';
+import React, { createContext, useContext, useEffect, useId, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import {
   CheckCircle2, Clock, AlertTriangle, FileEdit, Send, Archive, XCircle, CornerUpLeft, Inbox, Lock, ShieldAlert, Flame, X,
@@ -51,6 +51,8 @@ export interface LasState {
   fmtDate: (d?: string | null) => string; fmtTime: (d?: string | null) => string;
   reload: () => Promise<void>;
   openLetter: (id: number) => void;
+  /** Show every record carrying this tag (opens Search and archive). */
+  searchTag: (tag: string) => void;
   announce: (msg: string) => void;
 }
 export const LasContext = createContext<LasState | null>(null);
@@ -141,6 +143,70 @@ export function StatusBadge({ status }: { status: string }) {
   const Icon = s.icon;
   return <span className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md border text-xs font-bold whitespace-nowrap ${s.cls}`}><Icon className="w-3.5 h-3.5" aria-hidden="true" />{pick(s.label, ar)}</span>;
 }
+/** Tag entry for the registration forms: type a tag and press Enter (or a comma); suggestions come from tags already in use. */
+export function TagsInput({ value, onChange }: { value: string[]; onChange: (tags: string[]) => void }) {
+  const { tr } = useLas();
+  const id = useId();
+  const [text, setText] = useState('');
+  const [options, setOptions] = useState<Array<{ tag: string; count: number }>>([]);
+  useEffect(() => { las('/tags').then(r => { if (r.ok) setOptions(r.data || []); }); }, []);
+  const key = (t: string) => t.toLowerCase().replace(/[\u064B-\u0652\u0640]/g, '').replace(/[أإآٱ]/g, 'ا').replace(/ة/g, 'ه').replace(/ى/g, 'ي');
+  const commit = (raw: string) => {
+    const next = [...value];
+    for (const part of raw.split(/[,،]/)) {
+      const t = part.replace(/^[#\s]+/, '').replace(/\s+/g, ' ').trim().slice(0, 40);
+      if (t && next.length < 15 && !next.some(x => key(x) === key(t))) next.push(t);
+    }
+    if (next.length !== value.length) onChange(next);
+    setText('');
+  };
+  return (
+    <div>
+      <label htmlFor={id} className="block text-sm font-semibold text-slate-900 mb-1">{tr('الوسوم', 'Tags')}</label>
+      {value.length > 0 && (
+        <ul className="flex flex-wrap gap-1.5 mb-2" aria-label={tr('الوسوم المضافة', 'Added tags')}>
+          {value.map(t => (
+            <li key={t} className="inline-flex items-center rounded-full border border-teal-700 bg-teal-50 text-teal-900 text-sm font-bold ps-2.5">
+              <span aria-hidden="true">#</span>{t}
+              <button type="button" onClick={() => onChange(value.filter(x => x !== t))} aria-label={tr(`إزالة الوسم ${t}`, `Remove tag ${t}`)}
+                className="ms-1 me-1 p-0.5 rounded-full hover:bg-teal-200 focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-700"><X className="w-3.5 h-3.5" aria-hidden="true" /></button>
+            </li>
+          ))}
+        </ul>
+      )}
+      <input id={id} type="text" list={`${id}-opts`} value={text} autoComplete="off" aria-describedby={`${id}-h`} data-testid="form-tags"
+        onChange={e => { const t = e.target.value; if (/[,،]$/.test(t)) commit(t); else setText(t); }}
+        onKeyDown={e => { if (e.key === 'Enter') { e.preventDefault(); commit(text); } }}
+        onBlur={() => text.trim() && commit(text)}
+        className={inputCls} disabled={value.length >= 15} />
+      <datalist id={`${id}-opts`}>{options.filter(o => !value.some(v => key(v) === key(o.tag))).map(o => <option key={o.tag} value={o.tag} />)}</datalist>
+      <p id={`${id}-h`} className="text-sm text-slate-700 mt-1">{tr('كلمات تسهّل العثور على السجل لاحقاً. اكتب الوسم ثم اضغط Enter أو فاصلة.', 'Keywords that make the record easy to find. Type a tag, then press Enter or a comma.')}</p>
+    </div>
+  );
+}
+
+/** Tags of a record. Each tag is a button that lists the records carrying it. */
+export function TagChips({ tags, onPick, className = '' }: { tags?: string[] | null; onPick?: (t: string) => void; className?: string }) {
+  const { tr } = useLas();
+  if (!tags || tags.length === 0) return null;
+  return (
+    <ul className={`flex flex-wrap gap-1 ${className}`} aria-label={tr('الوسوم', 'Tags')}>
+      {tags.map(t => (
+        <li key={t}>
+          {onPick ? (
+            <button type="button" onClick={() => onPick(t)} data-tag={t} title={tr(`عرض كل السجلات بالوسم «${t}»`, `Show every record tagged "${t}"`)}
+              className="inline-flex items-center px-2 py-0.5 rounded-full border border-teal-700 bg-teal-50 text-teal-900 text-xs font-bold hover:bg-teal-100 focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-700">
+              <span aria-hidden="true">#</span>{t}
+            </button>
+          ) : (
+            <span className="inline-flex items-center px-2 py-0.5 rounded-full border border-teal-700 bg-teal-50 text-teal-900 text-xs font-bold"><span aria-hidden="true">#</span>{t}</span>
+          )}
+        </li>
+      ))}
+    </ul>
+  );
+}
+
 export function Flags({ l }: { l: any }) {
   const { ar } = useLas();
   return (

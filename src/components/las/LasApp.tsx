@@ -42,6 +42,8 @@ export function LasApp({ onBackToMetro }: { onBackToMetro: () => void }) {
   const [openId, setOpenId] = useState<number | null>(null);
   const [refreshKey, setRefreshKey] = useState(0);
   const [focusSearch, setFocusSearch] = useState(0);
+  // A tag picked anywhere (record screen, lists): Search and archive shows the records carrying it.
+  const [tagSearch, setTagSearch] = useState<{ tag: string; n: number } | null>(null);
   const [flash, setFlash] = useState('');
   const [live, setLive] = useState('');
   const [showPrefs, setShowPrefs] = useState(false);
@@ -116,6 +118,7 @@ export function LasApp({ onBackToMetro }: { onBackToMetro: () => void }) {
       fmtTime: (d) => { if (!d) return ''; const t = new Date(d); return isNaN(t.getTime()) ? String(d) : t.toLocaleString(locale, { timeZone: 'Asia/Baghdad', year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' }); },
       reload,
       openLetter: (id) => setOpenId(id),
+      searchTag: (tag) => { setOpenId(null); setView('archive'); setFlash(''); setTagSearch(x => ({ tag, n: (x?.n || 0) + 1 })); },
       announce: (m) => { setLive(''); setTimeout(() => setLive(m), 50); },
     };
   }, [data, ar, lang, tr, prefs.westernDigits, prefs.highContrast, reload]);
@@ -244,7 +247,7 @@ export function LasApp({ onBackToMetro }: { onBackToMetro: () => void }) {
               {view === 'outgoing' && <OutgoingForm onDone={done} />}
               {view === 'mutalaa' && <MutalaaForm onDone={done} />}
               {view === 'report' && <ReportForm onDone={done} />}
-              {view === 'archive' && <ArchiveView refreshKey={refreshKey} focusSearch={focusSearch} />}
+              {view === 'archive' && <ArchiveView refreshKey={refreshKey} focusSearch={focusSearch} tagSearch={tagSearch} />}
               {view === 'stats' && <StatsView />}
               {view === 'admin' && <AdminView />}
               {view === 'audit' && <AuditView />}

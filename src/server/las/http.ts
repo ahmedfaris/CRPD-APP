@@ -79,6 +79,29 @@ export const paramId = (v: any): number => {
   return Number(v);
 };
 
+/** Tags: trimmed, no leading '#', single spaces, at most 40 characters, at most 15 per record,
+ *  duplicates dropped (Arabic spelling variants and letter case count as the same tag). */
+export const MAX_TAGS = 15;
+export const tagKey = (t: string) => t.toLowerCase()
+  .replace(/[\u064B-\u0652\u0640]/g, '').replace(/[أإآٱ]/g, 'ا').replace(/ة/g, 'ه').replace(/ى/g, 'ي');
+export function tagList(v: any): string[] {
+  if (v === undefined || v === null) return [];
+  if (!Array.isArray(v)) throw bad('Tags must be a list.');
+  const out: string[] = []; const seen = new Set<string>();
+  for (const raw of v) {
+    if (typeof raw !== 'string') throw bad('Tags must be text.');
+    const t = raw.replace(/^[#\s]+/, '').replace(/\s+/g, ' ').trim();
+    if (!t) continue;
+    if (t.length > 40) throw bad(`The tag "${t.slice(0, 40)}…" is too long (40 characters at most).`);
+    if (/[<>{}|\\]/.test(t)) throw bad(`The tag "${t}" contains characters that are not allowed.`);
+    const k = tagKey(t);
+    if (seen.has(k)) continue;
+    seen.add(k); out.push(t);
+  }
+  if (out.length > MAX_TAGS) throw bad(`A record can have at most ${MAX_TAGS} tags.`);
+  return out;
+}
+
 /** snake_case row -> camelCase object for the client. */
 export function camel(row: any): any {
   if (!row || typeof row !== 'object' || Array.isArray(row) || row instanceof Date) return row;

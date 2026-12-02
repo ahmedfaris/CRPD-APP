@@ -2,7 +2,7 @@
 import React, { useMemo, useState } from 'react';
 import { Save, Send } from 'lucide-react';
 import {
-  useLas, las, Field, Btn, Notice, UnitSelect, CheckList, FilePicker, PickedFile, Section, inputCls,
+  useLas, las, Field, Btn, Notice, UnitSelect, CheckList, FilePicker, PickedFile, Section, TagsInput, inputCls,
   URGENCY, CONF, REPORT_KIND, CONTACT_TYPE, pick, Modal,
 } from './ui';
 
@@ -105,7 +105,7 @@ export function IncomingForm({ onDone, preset, captureDocId }: FormProps & { cap
   const { tr, me } = useLas();
   const [v, setV] = useState<any>({
     unitId: me.registryUnits.length === 1 ? String(me.registryUnits[0]) : '', headOffice: false, contactId: '', externalRefNo: '', externalRefDate: '', receivedDate: me.today,
-    letterDate: '', subject: '', summary: '', categoryId: '', urgency: 'Normal', confidentiality: 'Normal', namedUserUids: [], pagesCount: '', attachmentsCount: '',
+    letterDate: '', subject: '', summary: '', tags: [], categoryId: '', urgency: 'Normal', confidentiality: 'Normal', namedUserUids: [], pagesCount: '', attachmentsCount: '',
     building: '', room: '', cabinet: '', shelf: '', box: '', ...preset,
   });
   const [files, setFiles] = useState<PickedFile[]>([]);
@@ -150,6 +150,7 @@ export function IncomingForm({ onDone, preset, captureDocId }: FormProps & { cap
         <div className="space-y-3">
           <Field label={tr('الموضوع', 'Subject')} required>{(p) => <input {...p} value={v.subject} onChange={e => set({ subject: e.target.value })} className={inputCls} maxLength={500} />}</Field>
           <Field label={tr('خلاصة الكتاب', 'Summary')}>{(p) => <textarea {...p} value={v.summary} onChange={e => set({ summary: e.target.value })} rows={3} className={inputCls} />}</Field>
+          <TagsInput value={v.tags} onChange={tags => set({ tags })} />
           <CommonFields v={v} set={set} />
           <div className="grid grid-cols-2 gap-3">
             <Field label={tr('عدد الصفحات', 'Number of pages')}>{(p) => <input {...p} type="number" min={0} value={v.pagesCount} onChange={e => set({ pagesCount: e.target.value })} className={inputCls} />}</Field>
@@ -200,7 +201,7 @@ export function OutgoingForm({ onDone, preset }: FormProps) {
     return ids;
   }, [me, units]);
   const [v, setV] = useState<any>({
-    unitId: me.memberUnits.length === 1 ? String(me.memberUnits[0]) : '', scope: 'internal', isMemo: false, toUnitIds: [], ccUnitIds: [], contactId: '', subject: '', body: '', summary: '',
+    unitId: me.memberUnits.length === 1 ? String(me.memberUnits[0]) : '', scope: 'internal', isMemo: false, toUnitIds: [], ccUnitIds: [], contactId: '', subject: '', body: '', summary: '', tags: [],
     referenceText: '', categoryId: '', urgency: 'Normal', confidentiality: 'Normal', namedUserUids: [], ...preset,
   });
   const [files, setFiles] = useState<PickedFile[]>([]);
@@ -263,6 +264,7 @@ export function OutgoingForm({ onDone, preset }: FormProps) {
           <Field label={tr('نص الكتاب', 'Text')} hint={tr('يُطبع على قالب الكتاب الرسمي مع الرقم والتاريخ واسم الوحدة تلقائياً.', 'Printed on the official template with number, date and unit name filled in automatically.')}>
             {(p) => <textarea {...p} value={v.body} onChange={e => set({ body: e.target.value })} rows={9} className={inputCls} />}
           </Field>
+          <TagsInput value={v.tags || []} onChange={tags => set({ tags })} />
           <CommonFields v={v} set={set} />
           <FilePicker label={tr('المرفقات', 'Attachments')} files={files} onChange={setFiles} />
         </div>
@@ -315,6 +317,7 @@ export function MutalaaForm({ onDone }: FormProps) {
           <Field label={tr('الخلفية', 'Background')}>{(p) => <textarea {...p} value={v.background} onChange={e => set({ background: e.target.value })} rows={4} className={inputCls} />}</Field>
           <Field label={tr('التحليل', 'Analysis')}>{(p) => <textarea {...p} value={v.analysis} onChange={e => set({ analysis: e.target.value })} rows={4} className={inputCls} />}</Field>
           <Field label={tr('التوصية', 'Recommendation')} required>{(p) => <textarea {...p} value={v.recommendation} onChange={e => set({ recommendation: e.target.value })} rows={3} className={inputCls} />}</Field>
+          <TagsInput value={v.tags || []} onChange={tags => set({ tags })} />
           <CommonFields v={v} set={set} />
           <FilePicker label={tr('المرفقات', 'Attachments')} files={files} onChange={setFiles} />
         </div>
@@ -333,7 +336,7 @@ export function MutalaaForm({ onDone }: FormProps) {
 export function ReportForm({ onDone }: FormProps) {
   const { tr, ar, me } = useLas();
   const mine = [...new Set([...me.memberUnits, ...me.registryUnits])];
-  const [v, setV] = useState<any>({ unitId: mine.length === 1 ? String(mine[0]) : '', reportKind: 'periodic', title: '', periodFrom: '', periodTo: '', authors: '', recipients: '', keywords: '', summary: '', categoryId: '', confidentiality: 'Normal', namedUserUids: [] });
+  const [v, setV] = useState<any>({ unitId: mine.length === 1 ? String(mine[0]) : '', reportKind: 'periodic', title: '', periodFrom: '', periodTo: '', authors: '', recipients: '', keywords: '', summary: '', tags: [], categoryId: '', confidentiality: 'Normal', namedUserUids: [] });
   const [files, setFiles] = useState<PickedFile[]>([]);
   const s = useSubmit();
   const set = (patch: any) => setV((x: any) => ({ ...x, ...patch }));
@@ -364,6 +367,7 @@ export function ReportForm({ onDone }: FormProps) {
           </div>
           <Field label={tr('الكلمات المفتاحية', 'Keywords')} hint={tr('تُستخدم في البحث.', 'Used for search.')}>{(p) => <input {...p} value={v.keywords} onChange={e => set({ keywords: e.target.value })} className={inputCls} />}</Field>
           <Field label={tr('الملخص', 'Summary')}>{(p) => <textarea {...p} value={v.summary} onChange={e => set({ summary: e.target.value })} rows={3} className={inputCls} />}</Field>
+          <TagsInput value={v.tags} onChange={tags => set({ tags })} />
           <CommonFields v={v} set={set} showUrgency={false} />
           <FilePicker label={tr('ملفات التقرير (PDF، Excel، صور)', 'Report files (PDF, Excel, photos)')} files={files} onChange={setFiles} />
         </div>
