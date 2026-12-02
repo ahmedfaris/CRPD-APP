@@ -9,6 +9,7 @@ import { eq, desc, ilike, or } from 'drizzle-orm';
 import { logger } from '../utils/logger.ts';
 import path from 'path';
 import fs from 'fs';
+import { setSafeFileHeaders } from '../utils/safeFile.ts';
 import {
   createOrUpdateDeviceFolder,
   listDeviceFolderFiles,
@@ -132,18 +133,7 @@ router.get('/folders/download', requireAuth, async (req: AuthRequest, res) => {
     }
 
     const filename = path.basename(resolved);
-    const ext = path.extname(filename).toLowerCase();
-    
-    let contentType = 'application/octet-stream';
-    if (ext === '.pdf') contentType = 'application/pdf';
-    else if (ext === '.png') contentType = 'image/png';
-    else if (ext === '.jpg' || ext === '.jpeg') contentType = 'image/jpeg';
-    else if (ext === '.webp') contentType = 'image/webp';
-    else if (ext === '.json') contentType = 'application/json';
-    else if (ext === '.txt') contentType = 'text/plain; charset=utf-8';
-
-    res.setHeader('Content-Type', contentType);
-    res.setHeader('Content-Disposition', `inline; filename="${encodeURIComponent(filename)}"`);
+    setSafeFileHeaders(res, filename);
     fs.createReadStream(resolved).pipe(res);
   } catch (e: any) {
     res.status(500).json({ error: 'Failed to read file', details: e.message });

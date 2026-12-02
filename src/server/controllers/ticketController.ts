@@ -201,6 +201,9 @@ export class TicketController {
       const { title, description, ticketType, assignedTeam, priority } = req.body;
       const actor = TicketController.getActor(req);
 
+      if (typeof title !== 'string' || typeof description !== 'string') {
+        return res.status(400).json({ success: false, error: 'Title and description must be text' });
+      }
       if (!title || !title.trim()) {
         return res.status(400).json({
           success: false,
@@ -376,7 +379,7 @@ export class TicketController {
       const { content, isInternalNote, isInternal } = req.body;
       const actor = TicketController.getActor(req);
 
-      if (!content || !content.trim()) {
+      if (typeof content !== 'string' || !content.trim()) {
         return res.status(400).json({
           success: false,
           error: 'Comment content cannot be empty',

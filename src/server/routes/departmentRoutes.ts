@@ -196,6 +196,9 @@ router.get('/', requireAuth, async (req: AuthRequest, res) => {
 router.post('/', requireAuth, requireAdmin, async (req: AuthRequest, res) => {
   try {
     const { nameEn, nameAr, orgType, parentId, managerId } = req.body;
+    if (typeof nameEn !== 'string' || typeof nameAr !== 'string') {
+      return res.status(400).json({ error: 'Unit names must be text' });
+    }
     
     if (!nameEn || !nameEn.trim()) {
       return res.status(400).json({ error: 'English Name is required' });

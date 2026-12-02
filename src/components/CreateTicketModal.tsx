@@ -770,7 +770,7 @@ export function CreateTicketModal({ onClose, onCreated }: CreateTicketModalProps
                 </div>
                 <div 
                   className="prose prose-xs max-w-none text-slate-700 bg-slate-50 p-3 rounded-xl max-h-32 overflow-y-auto"
-                  dangerouslySetInnerHTML={{ __html: descriptionHtml || `<p>${title}</p>` }}
+                  dangerouslySetInnerHTML={{ __html: descriptionHtml || `<p>${title.replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' } as Record<string, string>)[c])}</p>` }}
                 />
               </div>
 

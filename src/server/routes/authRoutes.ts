@@ -137,6 +137,9 @@ router.post('/login', async (req, res) => {
     if (!email || !password) {
       return res.status(400).json({ error: 'Email and password are required.' });
     }
+    if (typeof email !== 'string' || typeof password !== 'string' || email.length > 320 || password.length > 256) {
+      return res.status(400).json({ error: 'Invalid username or password.' });
+    }
 
     const identifier = (email || '').trim().toLowerCase();
 

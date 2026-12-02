@@ -2,7 +2,9 @@
 import { Router, Request, Response } from 'express';
 import path from 'path';
 import fs from 'fs';
-import { requireAuth } from '../../middleware/auth.ts';
+import { requireAuth, AuthRequest } from '../../middleware/auth.ts';
+import { setSafeFileHeaders } from '../utils/safeFile.ts';
+import { getTicketAccess } from '../utils/ticketAccess.ts';
 import { 
   TICKET_REQUESTS_DIR, 
   TICKET_REQUESTS_FOLDER_NAME,
@@ -16,37 +18,21 @@ const router = Router();
 // Ticket request files contain internal request details; only signed-in users may access them.
 router.use(requireAuth);
 
-/**
- * MIME type lookup based on file extension
- */
-function getMimeType(filePath: string): string {
-  const ext = path.extname(filePath).toLowerCase();
-  switch (ext) {
-    case '.pdf':
-      return 'application/pdf';
-    case '.png':
-      return 'image/png';
-    case '.jpg':
-    case '.jpeg':
-      return 'image/jpeg';
-    case '.webp':
-      return 'image/webp';
-    case '.txt':
-      return 'text/plain';
-    case '.doc':
-      return 'application/msword';
-    case '.docx':
-      return 'application/vnd.openxmlformats-officedocument.wordprocessingml.document';
-    default:
-      return 'application/octet-stream';
-  }
-}
+// Listing and uploading request documents is for technical staff; documents are opened by
+// their link from the ticket or maintenance record.
+const requireTechnical = async (req: Request, res: Response, next: () => void) => {
+  const access = await getTicketAccess(req as AuthRequest);
+  if (!access.isTechnical) return res.status(403).json({ success: false, error: 'Only technical staff can list or upload request documents.' });
+  next();
+};
+const UPLOAD_EXT = new Set(['.pdf', '.png', '.jpg', '.jpeg', '.webp', '.txt', '.doc', '.docx']);
+
 
 /**
  * GET /api/ticket-requests/stats
  * Summary statistics about files saved on disk in 'ticket requests'
  */
-router.get('/stats', async (req: Request, res: Response) => {
+router.get('/stats', requireTechnical, async (req: Request, res: Response) => {
   try {
     const files = await TicketRequestFileService.listStoredFiles();
     const totalBytes = files.reduce((acc, f) => acc + f.sizeBytes, 0);
@@ -69,7 +55,7 @@ router.get('/stats', async (req: Request, res: Response) => {
  * GET /api/ticket-requests
  * List files stored in the 'ticket requests' directory
  */
-router.get('/', async (req: Request, res: Response) => {
+router.get('/', requireTechnical, async (req: Request, res: Response) => {
   try {
     const files = await TicketRequestFileService.listStoredFiles();
     res.json({
@@ -87,7 +73,7 @@ router.get('/', async (req: Request, res: Response) => {
  * POST /api/ticket-requests/upload
  * Endpoint to upload a ticket request document directly to disk in 'ticket requests'
  */
-router.post('/upload', async (req: Request, res: Response) => {
+router.post('/upload', requireTechnical, async (req: Request, res: Response) => {
   try {
     const { 
       fileName, 
@@ -105,7 +91,10 @@ router.post('/upload', async (req: Request, res: Response) => {
       });
     }
 
-    const originalName = fileName || `request_${Date.now()}.pdf`;
+    const originalName = typeof fileName === 'string' && fileName ? fileName : `request_${Date.now()}.pdf`;
+    if (!UPLOAD_EXT.has(path.extname(originalName).toLowerCase())) {
+      return res.status(400).json({ success: false, error: 'File type not allowed. Use PDF, an image (PNG/JPG/WEBP), TXT or Word.' });
+    }
     const prefix = ticketNo || (requestNumber ? `req_${requestNumber}` : 'req');
 
     const saved = await TicketRequestFileService.saveFileToDisk(fileData, originalName, prefix);
@@ -166,14 +155,10 @@ router.get('/:fileName', (req: Request, res: Response) => {
       });
     }
 
-    const mime = getMimeType(targetFilePath);
-    res.setHeader('Content-Type', mime);
-
+    setSafeFileHeaders(res, sanitized);
     // If query parameter ?download=1 is present, trigger browser download
     if (req.query.download === '1' || req.query.download === 'true') {
-      res.setHeader('Content-Disposition', `attachment; filename="${sanitized}"`);
-    } else {
-      res.setHeader('Content-Disposition', `inline; filename="${sanitized}"`);
+      res.setHeader('Content-Disposition', `attachment; filename*=UTF-8''${encodeURIComponent(sanitized)}`);
     }
 
     // Stream file from disk to client

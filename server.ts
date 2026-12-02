@@ -24,6 +24,8 @@ import notificationRoutes from './src/server/routes/notificationRoutes.ts';
 import assetTypeRoutes from './src/server/routes/assetTypeRoutes.ts';
 import lasRoutes, { initLas, lasAgentRouter } from './src/server/las/index.ts';
 import { requireAuth } from './src/middleware/auth.ts';
+import { SESSION_COOKIE_NAME } from './src/server/services/sessionManager.ts';
+import { setSafeFileHeaders } from './src/server/utils/safeFile.ts';
 import { requireTicketFolderAccess } from './src/server/utils/ticketAccess.ts';
 import { TicketModel } from './src/server/models/ticketModel.ts';
 import { TicketRequestFileService, TICKET_REQUESTS_DIR } from './src/server/services/ticketRequestFileService.ts';
@@ -51,19 +53,63 @@ async function startServer() {
   const server = http.createServer(app);
   const PORT = process.env.PORT ? parseInt(process.env.PORT, 10) : 3000;
 
-  // Middleware with expanded JSON payload limits for file uploads
-  app.use(cors({ origin: true, credentials: true }));
+  app.disable('x-powered-by');
+
+  // Security headers on every response (pages, API and files).
+  const CSP = [
+    "default-src 'self'",
+    "script-src 'self'",
+    "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com",
+    "font-src 'self' data: https://fonts.gstatic.com",
+    "img-src 'self' data: blob:",
+    "media-src 'self' data: blob:",
+    "connect-src 'self' http://localhost:* http://127.0.0.1:*", // the local scanning agent
+    "frame-src 'self' blob: data:",
+    "worker-src 'self' blob:",
+    "object-src 'self' blob:",
+    "base-uri 'self'",
+    "form-action 'self'",
+    "frame-ancestors 'self'",
+  ].join('; ');
+  app.use((req, res, next) => {
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('X-Frame-Options', 'SAMEORIGIN');
+    res.setHeader('Referrer-Policy', 'same-origin');
+    res.setHeader('Cross-Origin-Opener-Policy', 'same-origin');
+    res.setHeader('Permissions-Policy', 'geolocation=(), microphone=(), payment=()');
+    if (req.secure || req.headers['x-forwarded-proto'] === 'https') res.setHeader('Strict-Transport-Security', 'max-age=31536000');
+    // The development server (Vite) injects inline scripts, so the page policy applies to the built app.
+    if (process.env.NODE_ENV === 'production' && !res.getHeader('Content-Security-Policy')) res.setHeader('Content-Security-Policy', CSP);
+    next();
+  });
+
+  // Cross-origin requests: the interface is served by this same server, so other web sites may not
+  // call the API with the user's session. Extra origins (e.g. a separate front-end host) can be
+  // allowed with CORS_ORIGINS="https://a.example,https://b.example".
+  const allowedOrigins = new Set((process.env.CORS_ORIGINS || '').split(',').map(s => s.trim().replace(/\/$/, '')).filter(Boolean));
+  app.use(cors({
+    credentials: true,
+    origin: (origin, cb) => cb(null, !origin || allowedOrigins.has(origin) ? (origin || false) : false),
+  }));
   app.use(cookieParser());
-  app.use(express.json({ limit: '50mb' }));
-  app.use(express.urlencoded({ extended: true, limit: '50mb' }));
+
+  // Large JSON bodies (base64 uploads, up to 50 MB) are only read for signed-in callers; anonymous
+  // requests (login, 2FA) are limited to 1 MB so they cannot tie up the server.
+  const hasCredentials = (req: express.Request) => !!(req.headers.authorization || req.cookies?.[SESSION_COOKIE_NAME] || req.headers['x-capture-ticket']);
+  const bigJson = express.json({ limit: '50mb' });
+  const smallJson = express.json({ limit: '1mb' });
+  app.use((req, res, next) => (hasCredentials(req) ? bigJson : smallJson)(req, res, next));
+  app.use(express.urlencoded({ extended: true, limit: '1mb' }));
 
   // Static disk folder serving for ticket requests and tickets archive
   // Archived ticket files live in a folder per ticket number; only users who may see that ticket get them.
   const ticketFolderGuard = requireTicketFolderAccess((ticketNo) => TicketModel.getTicketDbRow(ticketNo));
-  app.use('/ticket requests', requireAuth, express.static(TICKET_REQUESTS_DIR));
-  app.use('/ticket-requests', requireAuth, express.static(TICKET_REQUESTS_DIR));
-  app.use('/tickets archive', requireAuth, ticketFolderGuard, express.static(TICKETS_ARCHIVE_DIR));
-  app.use('/tickets-archive', requireAuth, ticketFolderGuard, express.static(TICKETS_ARCHIVE_DIR));
+  // Uploaded files are never shown as web pages (HTML/SVG would run in the app's origin).
+  const uploadsStatic = (dir: string) => express.static(dir, { index: false, dotfiles: 'deny', setHeaders: (res, filePath) => setSafeFileHeaders(res as any, path.basename(filePath)) });
+  app.use('/ticket requests', requireAuth, uploadsStatic(TICKET_REQUESTS_DIR));
+  app.use('/ticket-requests', requireAuth, uploadsStatic(TICKET_REQUESTS_DIR));
+  app.use('/tickets archive', requireAuth, ticketFolderGuard, uploadsStatic(TICKETS_ARCHIVE_DIR));
+  app.use('/tickets-archive', requireAuth, ticketFolderGuard, uploadsStatic(TICKETS_ARCHIVE_DIR));
 
   // ==========================================
   // API Routes (Backend MVC)
@@ -101,9 +147,13 @@ async function startServer() {
 
   // Global Error Handler for API routes
   app.use('/api', (err: any, req: express.Request, res: express.Response, next: express.NextFunction) => {
+    // Malformed or oversized request bodies are the caller's mistake, not a server failure.
+    if (err?.type === 'entity.parse.failed') return res.status(400).json({ error: 'The request body is not valid JSON.', code: 'BAD_JSON' });
+    if (err?.type === 'entity.too.large') return res.status(413).json({ error: 'The request is too large.', code: 'TOO_LARGE' });
     console.error('Unhandled API Error:', err);
+    // Internal details stay in the server log.
     res.status(500).json({
-      error: err?.message || 'An internal server error occurred.',
+      error: 'An internal server error occurred.',
       code: 'INTERNAL_SERVER_ERROR'
     });
   });

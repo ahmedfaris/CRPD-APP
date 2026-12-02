@@ -5,6 +5,7 @@ import { TICKETS_ARCHIVE_DIR } from '../services/ticketArchiveService.ts';
 import { requireAuth } from '../../middleware/auth.ts';
 import { requireTicketFolderAccess } from '../utils/ticketAccess.ts';
 import { TicketModel } from '../models/ticketModel.ts';
+import { setSafeFileHeaders } from '../utils/safeFile.ts';
 
 const router = express.Router();
 
@@ -44,9 +45,8 @@ router.get('/:ticketNo/:fileName', canAccessTicketFolder, (req, res) => {
       '.json': 'application/json'
     };
 
-    const contentType = mimeTypes[ext] || 'application/octet-stream';
-    res.setHeader('Content-Type', contentType);
-    res.setHeader('Content-Disposition', `inline; filename*=UTF-8''${encodeURIComponent(safeFileName)}`);
+    void mimeTypes; void ext;
+    setSafeFileHeaders(res, safeFileName);
     res.setHeader('Cache-Control', 'private, max-age=3600');
 
     const stream = fs.createReadStream(filePath);

@@ -12,6 +12,7 @@ import {
   users
 } from '../../db/schema.ts';
 import { eq, desc, asc, and, ilike, or, sql } from 'drizzle-orm';
+import { sanitizeRichText } from '../utils/richText.ts';
 import { TicketRequestFileService } from '../services/ticketRequestFileService.ts';
 import { TicketArchiveService } from '../services/ticketArchiveService.ts';
 import { NotificationService } from '../services/notificationService.ts';
@@ -116,7 +117,7 @@ export class TicketModel {
       id: ticketNo,
       ticketNo: ticketNo,
       title: row.title,
-      description: row.description,
+      description: sanitizeRichText(row.description),
       ticketType: row.ticketType || 'Hardware Maintenance',
       assignedTeam: row.assignedTeam || 'Technical Team',
       teamId: row.teamId || undefined,
@@ -400,7 +401,7 @@ export class TicketModel {
     const [inserted] = await db.insert(tickets).values({
       ticketNo: tempTicketNo,
       title: input.title.trim(),
-      description: input.description,
+      description: sanitizeRichText(input.description),
       ticketType: input.ticketType || 'Hardware Maintenance',
       assignedTeam: 'Technical Team',
       teamId: input.teamId || 'tech-team',
@@ -688,7 +689,7 @@ export class TicketModel {
 
     // Title / Description
     if (updates.title) dbUpdates.title = updates.title.trim();
-    if (updates.description) dbUpdates.description = updates.description;
+    if (updates.description) dbUpdates.description = sanitizeRichText(updates.description);
     if (updates.category) dbUpdates.category = updates.category;
     if (updates.department) dbUpdates.department = updates.department;
 

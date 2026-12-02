@@ -350,13 +350,15 @@ export function downloadCsv(fileName: string, header: string[], rows: any[][]) {
 export function printHtml(title: string, bodyHtml: string, lang: 'ar' | 'en', large = false) {
   const w = window.open('', '_blank');
   if (!w) return false;
-  w.document.write(`<!doctype html><html lang="${lang}" dir="${lang === 'ar' ? 'rtl' : 'ltr'}"><head><meta charset="utf-8"><title>${title}</title>
+  w.document.write(`<!doctype html><html lang="${lang}" dir="${lang === 'ar' ? 'rtl' : 'ltr'}"><head><meta charset="utf-8"><title>${escapeHtml(title)}</title>
 <style>body{font-family:'Segoe UI',Tahoma,Arial,sans-serif;color:#000;margin:24px;font-size:${large ? '20pt' : '12pt'};line-height:1.7}
 h1{font-size:1.3em;text-align:center;margin:0 0 4px}h2{font-size:1.05em;margin:14px 0 6px}table{width:100%;border-collapse:collapse}
 th,td{border:1px solid #000;padding:5px 7px;text-align:start;vertical-align:top}th{background:#eee}.meta{display:flex;justify-content:space-between;gap:16px;margin:14px 0}
 .body{white-space:pre-wrap;margin:18px 0}.sign{margin-top:48px;text-align:end}.label{border:2px solid #000;padding:10px;width:320px;text-align:center}
-@media print{button{display:none}}</style></head><body>${bodyHtml}<p><button onclick="window.print()">🖨</button></p></body></html>`);
+@media print{button{display:none}}</style></head><body>${bodyHtml}<p><button type="button" id="las-print-btn">🖨</button></p></body></html>`);
   w.document.close();
+  // No inline handler: the page's Content-Security-Policy also applies to this window.
+  w.document.getElementById('las-print-btn')?.addEventListener('click', () => w.print());
   w.focus();
   return true;
 }
