@@ -66,6 +66,17 @@ services:
       # Hot folders: share these host folders with the MFPs / scanner PCs (SMB) and add each one in
       # Archive > Administration > Capture with its container path, e.g. /hotfolders/registry-d1.
       - ${HOTFOLDERS_DIR:-./hotfolders}:/hotfolders
+      # Ticket attachments, user-request documents, asset files and logs (lost on rebuild otherwise)
+      - type: volume
+        source: tickets_archive
+        target: "/app/tickets archive"
+      - type: volume
+        source: ticket_requests
+        target: "/app/ticket requests"
+      - type: volume
+        source: asset_archive
+        target: "/app/asset archive"
+      - app_logs:/app/logs
     networks:
       - itsm_network
 
@@ -78,6 +89,14 @@ volumes:
   archive_files:
     driver: local
   capture_work:
+    driver: local
+  tickets_archive:
+    driver: local
+  ticket_requests:
+    driver: local
+  asset_archive:
+    driver: local
+  app_logs:
     driver: local
 
 networks:

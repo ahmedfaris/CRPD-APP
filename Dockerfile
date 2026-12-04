@@ -49,8 +49,11 @@ COPY --from=builder /app/src/db ./src/db
 COPY --from=builder /app/src/server/db ./src/server/db
 COPY --from=builder /app/init-db.sql ./init-db.sql
 
-# Archive files, capture work area and hot folders live on volumes, owned by the unprivileged user.
-RUN mkdir -p /data/archive /data/capture /hotfolders /app/logs && chown -R node:node /data /hotfolders /app/logs
+# Archive files, capture work area, hot folders, ticket attachments, request documents, asset files
+# and logs live on volumes, owned by the unprivileged user (created here so new volumes get that owner).
+RUN mkdir -p /data/archive /data/capture /hotfolders /app/logs \
+      "/app/tickets archive" "/app/ticket requests" "/app/asset archive" \
+ && chown -R node:node /data /hotfolders /app/logs "/app/tickets archive" "/app/ticket requests" "/app/asset archive"
 USER node
 VOLUME ["/data/archive", "/data/capture"]
 EXPOSE 3000
