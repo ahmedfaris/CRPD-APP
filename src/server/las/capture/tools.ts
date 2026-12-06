@@ -32,6 +32,9 @@ export const BIN = {
   pdftoppm: process.env.PDFTOPPM_BIN || 'pdftoppm',
   img2pdf: process.env.IMG2PDF_BIN || 'img2pdf',
   tesseract: process.env.TESSERACT_BIN || 'tesseract',
+  // Used by OCRmyPDF (found on PATH) for despeckle / border cleanup. Optional: it has no official
+  // Windows build, so without it documents are processed without that cleanup step.
+  unpaper: process.env.UNPAPER_BIN || 'unpaper',
 };
 /** Python that has pikepdf (used to read the PDF/A claim back from the result). Defaults to OCRmyPDF's own. */
 export function pythonForPikepdf(): string {
@@ -66,6 +69,10 @@ export async function checkTools(force = false): Promise<ToolStatus> {
   ]);
   const tools = Object.fromEntries(results) as ToolStatus['tools'];
   // Optional independent PDF/A validator (not required to run).
+  {
+    const [, v] = await probe('unpaper', BIN.unpaper, ['--version']);
+    (tools as any).unpaper = { ...v, optional: true };
+  }
   if (process.env.VERAPDF_BIN) {
     const [, v] = await probe('verapdf', process.env.VERAPDF_BIN, ['--version']);
     (tools as any).verapdf = { ...v, optional: true };

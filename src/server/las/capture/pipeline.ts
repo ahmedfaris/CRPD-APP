@@ -8,7 +8,7 @@
 import fs from 'fs';
 import path from 'path';
 import crypto from 'crypto';
-import { run, BIN, pythonForPikepdf } from './tools.ts';
+import { run, BIN, pythonForPikepdf, checkTools } from './tools.ts';
 
 export interface Barcode { page: number; type: string; data: string }
 export interface SeparatorMeta { [k: string]: string }
@@ -124,11 +124,13 @@ export async function ocrToPdfa(batchPdf: string, docPlan: DocPlan, workDir: str
   await must(BIN.qpdf, [batchPdf, '--pages', batchPdf, ranges(docPlan.pages), '--', part], 'Splitting the document');
   const out = path.join(workDir, `doc-${idx}.pdfa.pdf`);
   const sidecar = path.join(workDir, `doc-${idx}.txt`);
+  const canClean = (await checkTools()).tools.unpaper?.ok === true;
   const args = [
     '-l', o.languages,
     '--rotate-pages', '--rotate-pages-threshold', '6',
     '--deskew',
-    o.cleanFinal ? '--clean-final' : '--clean', // unpaper despeckle / border cleanup
+    // unpaper despeckle / border cleanup, skipped when unpaper is not installed (e.g. on Windows)
+    ...(canClean ? [o.cleanFinal ? '--clean-final' : '--clean'] : []),
     // Low-resolution scans (150-200 dpi from MFPs) are upsampled for OCR only. Measured on a noisy
     // 150 dpi Arabic letter: 39% of words read correctly without this, 78% with it.
     '--oversample', '300',

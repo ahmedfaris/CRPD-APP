@@ -383,6 +383,7 @@ function SettingsTab() {
       {ok && <Notice kind="success" onClose={() => setOk('')}>{ok}</Notice>}
       <Section title={tr('أدوات المعالجة على الخادم', 'Processing tools on the server')} actions={<Btn onClick={() => load(true)}><RefreshCw className="w-4 h-4" aria-hidden="true" />{tr('فحص', 'Check')}</Btn>}>
         <Notice kind={st.tools.ready ? 'success' : 'error'}>{st.tools.ready ? tr('كل الأدوات جاهزة: التعرف الضوئي بالعربية والإنجليزية، تصحيح الميلان، إزالة التشويش، قراءة الرموز، التحويل إلى PDF/A.', 'All tools ready: Arabic + English OCR, deskew, despeckle, barcode reading, PDF/A conversion.') : tr(`أدوات ناقصة: ${st.tools.missing.join('، ')}. تُحفظ الدفعات حتى تُثبَّت.`, `Missing: ${st.tools.missing.join(', ')}. Batches are kept until they are installed.`)}</Notice>
+        {st.tools.ready && st.tools.tools?.unpaper && !st.tools.tools.unpaper.ok && <Notice kind="warn">{tr('أداة unpaper غير مثبتة: تُعالَج المستندات بدون إزالة التشويش وتنظيف الحواف. التعرف الضوئي وتصحيح الميلان وPDF/A تعمل بشكل طبيعي.', 'unpaper is not installed: documents are processed without despeckle and border cleanup. OCR, deskew and PDF/A work normally.')}</Notice>}
         <ul className="text-sm mt-2 grid grid-cols-1 sm:grid-cols-2 gap-1">{Object.entries(st.tools.tools).map(([k, t]: any) => <li key={k}>{t.ok ? '✔' : '✘'} <strong>{k}</strong> <span dir="ltr" className="text-slate-700">{t.version}</span></li>)}</ul>
       </Section>
       <Section title={tr('المجلدات المراقَبة (MFP / برنامج الماسح)', 'Hot folders (MFPs / scanner software)')}
