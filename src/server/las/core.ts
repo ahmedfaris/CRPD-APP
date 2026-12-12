@@ -5,6 +5,7 @@ import fs from 'fs';
 import path from 'path';
 import { AuthRequest, getEffectivePermissions } from '../../middleware/auth.ts';
 import { logger } from '../utils/logger.ts';
+import { canCreateTickets } from '../utils/ticketAccess.ts';
 import { q, q1 } from './db.ts';
 import { STORAGE_ROOT, storageDeps, storeRecordFile, readStored, syncRecord } from './storage.ts';
 
@@ -92,6 +93,8 @@ export const HEAD_ROLES: LasRole[] = ['chair', 'director', 'dept_head', 'divisio
 export interface RoleRow { id: number | null; role: LasRole; unitId: number; scope: 'unit' | 'tree'; delegatedBy: string | null; implicit?: boolean }
 export interface Ctx {
   uid: string; name: string; email: string; isSysAdmin: boolean;
+  /** May open tickets in the ticket system (role permission from user management). */
+  canTicket: boolean;
   roles: RoleRow[]; units: Map<number, Unit>; kids: Map<number, number[]>;
   ip: string; correlationId: string; sessionId: string;
 }
@@ -128,6 +131,7 @@ export async function getCtx(req: AuthRequest): Promise<Ctx | null> {
   return {
     uid, name: user?.full_name || eff.email, email: eff.email,
     isSysAdmin: eff.permissions.includes('*'),
+    canTicket: canCreateTickets(eff),
     roles, units, kids,
     ip: (process.env.TRUST_PROXY === 'true' && fwd) || req.ip || req.socket?.remoteAddress || '',
     correlationId: crypto.randomUUID(),

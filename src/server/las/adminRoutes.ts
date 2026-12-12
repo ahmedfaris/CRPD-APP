@@ -18,7 +18,7 @@ router.get('/me', h(async (ctx, _req, res) => {
   res.json({
     success: true,
     data: {
-      uid: ctx.uid, name: ctx.name, isSysAdmin: ctx.isSysAdmin,
+      uid: ctx.uid, name: ctx.name, isSysAdmin: ctx.isSysAdmin, canTicket: ctx.canTicket,
       roles: ctx.roles.map(r => ({ ...r, unitCode: ctx.units.get(r.unitId)?.code })),
       registryUnits: [...registryUnits(ctx)], memberUnits: [...memberUnits(ctx)], headUnits: [...headUnits(ctx)],
       exactHeadUnits: [...exactHeadUnits(ctx)], viewUnits: [...viewUnits(ctx)],

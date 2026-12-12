@@ -22,6 +22,20 @@ export interface TicketAccess {
   canManageTeams: boolean;
 }
 
+/**
+ * May this user open tickets? Granted in user management: the role holds
+ * "Ticket Management.Create" (or the whole Ticket Management row, tickets.create,
+ * tickets.manage, '*'), or the account is a technical user.
+ */
+export function canCreateTickets(eff: { role?: string; email?: string; userType?: string; permissions: string[] } | null): boolean {
+  if (!eff) return false;
+  const p = eff.permissions || [];
+  if (p.includes('*')) return true;
+  if (isUserTechnical({ userType: eff.userType, role: eff.role, email: eff.email })) return true;
+  return p.some(x => x === 'Ticket Management.Create' || x === 'Ticket Management.*' || x === 'Ticket Management'
+    || x === 'tickets.create' || x === 'tickets.manage');
+}
+
 export async function getTicketAccess(req: AuthRequest): Promise<TicketAccess> {
   const u = req.user || {};
   const eff = await getEffectivePermissions(u.uid);

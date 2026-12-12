@@ -53,6 +53,8 @@ export async function downloadPost(path: string, body: any, fileName: string): P
 export interface Unit { id: number; parentId: number | null; nameAr: string; nameEn: string; type: string; code: string; active: boolean }
 export interface Me {
   uid: string; name: string; isSysAdmin: boolean; isAuditor: boolean; today: string;
+  /** May open tickets in the ticket system (granted in user management). */
+  canTicket?: boolean;
   roles: Array<{ id: number | null; role: string; unitId: number; unitCode: string; scope: string; delegatedBy: string | null }>;
   registryUnits: number[]; memberUnits: number[]; headUnits: number[]; exactHeadUnits: number[]; viewUnits: number[];
   settings: { prefixes: Record<string, string>; numberFormat: string; seqPad: number; seqLevel: string; reminderDays: number; institutionNameAr: string; institutionNameEn: string };

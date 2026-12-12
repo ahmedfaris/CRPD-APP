@@ -324,6 +324,18 @@ check('user-request rules still apply (username required)', (await L('POST', `/l
 check('confidential records cannot open tickets', (await L('POST', `/letters/${conf.id}/tickets`, 'clerk', tkBody)).s === 403);
 check('someone who cannot see the record cannot open a ticket from it', (await L('POST', `/letters/${in1.d.data.id}/tickets`, 'clerk2', tkBody)).s === 403);
 check('an unarchived draft cannot open a ticket', (await L('POST', `/letters/${rej.d.data.id}/tickets`, 'emp', { ...tkBody, ticketType: 'Systems Troubleshoot' })).s === 400);
+check('the clerk\'s role (Employee: tickets.create) allows tickets', (await L('GET', '/me', 'clerk')).d.data.canTicket === true);
+const noTk = await fetch(`${B}/api/roles`, { method: 'POST', headers: { 'content-type': 'application/json', 'x-app-action': 'strict-client-action', authorization: 'Bearer ' + admin },
+  body: JSON.stringify({ name: 'Archive Only', permissions: ['Electronic Archiving.View', 'Electronic Archiving.Create'] }) });
+check('admin creates a role without ticket permissions', noTk.status === 201 || noTk.status === 200, noTk.status);
+// A role change signs the user out (PRIVILEGE_CHANGE), so log in again afterwards.
+const setRole = async role => { const st = (await api('PATCH', `/api/users/${users.clerk.uid}`, admin, { role })).s; users.clerk.token = await login("clerk@las.test", PW); return st; };
+check('clerk moved to that role', await setRole('Archive Only') === 200);
+check('without Ticket Management permission /me says no tickets', (await L('GET', '/me', 'clerk')).d.data.canTicket === false);
+check('without Ticket Management permission the record offers no ticket', (await L('GET', `/letters/${in1.d.data.id}`, 'clerk')).d.data.permissions.ticket === false);
+check('without Ticket Management permission opening a ticket is refused', (await L('POST', `/letters/${in1.d.data.id}/tickets`, 'clerk', tkBody)).s === 403);
+await setRole('Employee');
+check('giving the permission back restores it', (await L('GET', '/me', 'clerk')).d.data.canTicket === true);
 
 console.log('\n=== tags (وسوم) ===');
 const tg = await L('POST', '/letters/incoming', 'clerk', incoming({ subject: 'كتاب بوسوم', tags: ['شكاوى المواطنين', '#عاجل', 'عاجل ', '  '] }));

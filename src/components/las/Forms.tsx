@@ -124,7 +124,7 @@ export function IncomingForm({ onDone, preset, captureDocId }: FormProps & { cap
     });
     if (r.code === 'DUPLICATE') { setDuplicate(r.raw.existing || []); return; }
     if (!r.ok) return s.setError(r.error || '');
-    onDone(r.data.id, tr(`تم تسجيل الكتاب بالرقم ${r.data.number}`, `Letter registered as ${r.data.number}`), { openTicket: v.openTicket && v.confidentiality === 'Normal' });
+    onDone(r.data.id, tr(`تم تسجيل الكتاب بالرقم ${r.data.number}`, `Letter registered as ${r.data.number}`), { openTicket: !!me.canTicket && v.openTicket && v.confidentiality === 'Normal' });
   });
 
   if (me.registryUnits.length === 0) return <Notice kind="warn">{tr('تسجيل الوارد متاح لموظف الصادرة والواردة ورؤساء الوحدات فقط.', 'Only correspondence clerks and unit heads register incoming letters.')}</Notice>;
@@ -174,12 +174,12 @@ export function IncomingForm({ onDone, preset, captureDocId }: FormProps & { cap
         </div>
       </Section>
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <label className="flex items-center gap-2 text-sm font-semibold cursor-pointer">
+        {me.canTicket ? <label className="flex items-center gap-2 text-sm font-semibold cursor-pointer">
           <input type="checkbox" className="w-5 h-5 accent-blue-800" checked={v.openTicket} disabled={v.confidentiality !== 'Normal'} onChange={e => set({ openTicket: e.target.checked })} data-testid="open-ticket-after" />
           {v.confidentiality === 'Normal'
             ? tr('إنشاء تذكرة للفريق الفني بعد التسجيل (مثل طلب مستخدم)', 'Open a ticket for the technical team after registering (e.g. a user request)')
             : tr('لا تُنشأ تذاكر من الكتب السرية', 'Confidential letters cannot open tickets')}
-        </label>
+        </label> : <span />}
         <Btn type="submit" variant="primary" disabled={s.busy}><Save className="w-4 h-4" aria-hidden="true" />{s.busy ? tr('جارٍ التسجيل…', 'Registering…') : tr('تسجيل وإصدار الرقم', 'Register and issue the number')}</Btn>
       </div>
       {duplicate && (

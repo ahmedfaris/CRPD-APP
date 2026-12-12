@@ -876,11 +876,13 @@ const TICKET_TYPES = ['User Request', 'Systems Troubleshoot', 'Hardware Maintena
 const TICKET_PRIORITIES = ['Low', 'Medium', 'High', 'Critical'] as const;
 const htmlText = (s: string) => s.replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]!));
 
-/** Who may open a ticket from a record: its registry clerks and heads, its author, or someone it was referred to. */
-const mayOpenTicket = (ctx: Ctx, l: any) => ctx.isSysAdmin || registryUnits(ctx).has(l.unit_id) || headUnits(ctx).has(l.unit_id)
-  || l.created_by_uid === ctx.uid || (l.ref_uids || []).includes(ctx.uid);
+/** Who may open a ticket from a record: someone allowed to open tickets in user management, who is also
+ *  the record's registry clerk or head, its author, or someone it was referred to. */
+const mayOpenTicket = (ctx: Ctx, l: any) => ctx.canTicket && (ctx.isSysAdmin || registryUnits(ctx).has(l.unit_id) || headUnits(ctx).has(l.unit_id)
+  || l.created_by_uid === ctx.uid || (l.ref_uids || []).includes(ctx.uid));
 
 router.post('/letters/:id/tickets', h(async (ctx, req, res) => {
+  if (!ctx.canTicket) throw forbidden('ليست لديك صلاحية إنشاء التذاكر في نظام التذاكر. / You are not allowed to open tickets (Ticket Management › Create in your role).');
   const l = await loadLetter(ctx, paramId(req.params.id));
   if (!l.number || !l.archived_at) throw bad('Archive the record before opening a ticket from it.');
   if (l.status === 'Cancelled') throw bad('A cancelled record cannot open a ticket.');
