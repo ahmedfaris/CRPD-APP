@@ -426,6 +426,19 @@ CREATE INDEX IF NOT EXISTS idx_las_letters_cabinet ON las_letters(cabinet_id);
 ALTER TABLE las_attachments ADD COLUMN IF NOT EXISTS slot TEXT;
 ALTER TABLE las_attachments ADD COLUMN IF NOT EXISTS file_version INTEGER;
 CREATE UNIQUE INDEX IF NOT EXISTS idx_las_att_slot ON las_attachments(letter_id, slot, file_version) WHERE slot IS NOT NULL;
+
+-- Tickets opened from an archived record (e.g. a user-account request letter), shown on both sides.
+CREATE TABLE IF NOT EXISTS las_ticket_links (
+  id SERIAL PRIMARY KEY,
+  letter_id INTEGER NOT NULL,
+  ticket_id INTEGER NOT NULL,
+  ticket_no TEXT,
+  created_by_uid TEXT,
+  created_by_name TEXT,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS idx_las_ticket_links_letter ON las_ticket_links(letter_id);
+CREATE INDEX IF NOT EXISTS idx_las_ticket_links_ticket ON las_ticket_links(ticket_id);
 `;
 
 export async function initLasTables(): Promise<void> {

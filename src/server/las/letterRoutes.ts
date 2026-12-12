@@ -14,6 +14,8 @@ import {
 import { fileCapturedDoc } from './capture/routes.ts';
 import { syncRecord, displayName, contentDisposition } from './storage.ts';
 import { zipFiles } from './zip.ts';
+import { TicketModel } from '../models/ticketModel.ts';
+import { prepareNewTicket, ticketActor } from '../controllers/ticketController.ts';
 
 const router = Router();
 
@@ -797,7 +799,7 @@ router.get('/letters/:id', h(async (ctx, req, res) => {
   // 3.1 / FR-9.1: every view of a confidential or sensitive record is logged; refused if it cannot be.
   if (isConfidential(l)) await audit(ctx, 'View', 'Letter', l.id, l.number, { confidentiality: l.confidentiality }, { failClosed: true });
   const filesOf = l.source_letter_id || l.id;
-  const [attachments, referrals, approvals, links, deliveries, contact, category, mut, opinions, rep, versions, kase] = await Promise.all([
+  const [attachments, referrals, approvals, links, deliveries, contact, category, mut, opinions, rep, versions, kase, tickets] = await Promise.all([
     q<any>(`SELECT id, letter_id, file_name, storage_path, slot, file_version, original_name, mime, size, sha256, is_original_scan, kind, version, uploaded_by, uploaded_at,
               ocr_status, pdfa_conformance, source_attachment_id, (ocr_text IS NOT NULL AND ocr_text <> '') AS has_ocr
               FROM las_attachments WHERE letter_id = $1 AND deleted_at IS NULL ORDER BY id`, [filesOf]),
@@ -814,6 +816,8 @@ router.get('/letters/:id', h(async (ctx, req, res) => {
     l.archive_type === 'report' ? q1<any>('SELECT r.*, r.period_from::text AS period_from, r.period_to::text AS period_to FROM las_report_details r WHERE letter_id = $1', [l.id]) : null,
     l.archive_type === 'report' ? q<any>('SELECT * FROM las_report_versions WHERE letter_id = $1 ORDER BY id', [l.id]) : [],
     l.case_id ? q1<any>('SELECT * FROM las_cases WHERE id = $1', [l.case_id]) : null,
+    q<any>(`SELECT k.ticket_id, k.ticket_no, k.created_by_name, k.created_at, t.status AS ticket_status, t.stage AS ticket_stage, t.ticket_type
+              FROM las_ticket_links k LEFT JOIN tickets t ON t.id = k.ticket_id WHERE k.letter_id = $1 ORDER BY k.id`, [l.id]).catch(() => []),
   ]);
   // The History tab (سجل العمليات) is for heads, clerks and auditors of the unit and administrators.
   const mayHistory = ctx.isSysAdmin || registryUnits(ctx).has(l.unit_id) || viewUnits(ctx).has(l.unit_id);
@@ -840,6 +844,7 @@ router.get('/letters/:id', h(async (ctx, req, res) => {
     reportReview: !!rep && rep.approval_status === 'draft' && headUnits(ctx).has(l.unit_id),
     reportApprove: !!rep && rep.approval_status === 'reviewed' && headUnits(ctx).has(l.unit_id),
     reportNewVersion: !!rep && rep.approval_status !== 'draft' && (l.created_by_uid === ctx.uid || mine.has(l.unit_id)),
+    ticket: !!l.number && !!l.archived_at && l.status !== 'Cancelled' && !isConfidential(l) && mayOpenTicket(ctx, l),
   };
   res.json({
     success: true,
@@ -857,9 +862,79 @@ router.get('/letters/:id', h(async (ctx, req, res) => {
       approvals: approvals.map(camel), links: links.map(camel),
       deliveries: deliveries.map(d => ({ ...camel(d), canReceive: !d.received_at && d.in_letter_id === l.id && mine.has(d.receiving_unit_id) })),
       contact: camel(contact), category: camel(category), mutalaa: camel(mut), opinions: opinions.map(camel),
-      report: camel(rep), reportVersions: versions.map(camel), case: camel(kase), history: history?.map(camel) ?? null, permissions,
+      report: camel(rep), reportVersions: versions.map(camel), case: camel(kase), tickets: tickets.map(camel), history: history?.map(camel) ?? null, permissions,
     },
   });
+}));
+
+// =======================================================================================
+// Tickets from archived records: e.g. a user-account request letter becomes a service-desk
+// ticket right after it is archived. The ticket carries the record number and its scan; the
+// link is kept on both sides and audited.
+// =======================================================================================
+const TICKET_TYPES = ['User Request', 'Systems Troubleshoot', 'Hardware Maintenance'] as const;
+const TICKET_PRIORITIES = ['Low', 'Medium', 'High', 'Critical'] as const;
+const htmlText = (s: string) => s.replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]!));
+
+/** Who may open a ticket from a record: its registry clerks and heads, its author, or someone it was referred to. */
+const mayOpenTicket = (ctx: Ctx, l: any) => ctx.isSysAdmin || registryUnits(ctx).has(l.unit_id) || headUnits(ctx).has(l.unit_id)
+  || l.created_by_uid === ctx.uid || (l.ref_uids || []).includes(ctx.uid);
+
+router.post('/letters/:id/tickets', h(async (ctx, req, res) => {
+  const l = await loadLetter(ctx, paramId(req.params.id));
+  if (!l.number || !l.archived_at) throw bad('Archive the record before opening a ticket from it.');
+  if (l.status === 'Cancelled') throw bad('A cancelled record cannot open a ticket.');
+  // Tickets are read by the whole technical team, so confidential records stay in the archive.
+  if (isConfidential(l)) throw forbidden('Confidential and personal records cannot be sent to the ticket system.');
+  if (!mayOpenTicket(ctx, l)) throw forbidden('Only the unit\'s registry staff and heads can open a ticket from this record.');
+  const b = req.body || {};
+  const ticketType = oneOf(b.ticketType, 'Ticket type', TICKET_TYPES, 'User Request')!;
+  const title = str(b.title, 'Title', 200) || String(l.subject).slice(0, 200);
+  const note = str(b.description, 'Description', 4000) || l.summary || '';
+
+  // The record's scan goes with the ticket: the newest version of the original (its searchable PDF/A when ready).
+  const attachments: any[] = [];
+  if (b.attachScan !== false) {
+    const a = await q1<any>(
+      `SELECT * FROM las_attachments WHERE letter_id = $1 AND deleted_at IS NULL AND mime IN ('application/pdf','image/png','image/jpeg')
+        ORDER BY (slot = 'original') DESC, file_version DESC NULLS LAST, id DESC LIMIT 1`, [l.source_letter_id || l.id]);
+    if (a) {
+      const buf = readAttachment(a);
+      attachments.push({ fileName: displayName(l, a), fileType: a.mime, fileSize: `${Math.max(1, Math.round(a.size / 1024))} KB`, dataUrl: `data:${a.mime};base64,${buf.toString('base64')}` });
+    }
+  }
+  const contact = l.contact_id ? await q1<any>('SELECT name FROM las_contacts WHERE id = $1', [l.contact_id]) : null;
+  const description = [
+    note ? `<p>${htmlText(note).replace(/\n/g, '<br>')}</p>` : '',
+    `<p><strong>مرجع الأرشيف / Archive record:</strong> ${htmlText(l.number)}${l.letter_date ? ` — ${l.letter_date}` : ''}</p>`,
+    contact ? `<p><strong>الجهة / From:</strong> ${htmlText(contact.name)}${l.external_ref_no ? ` (${htmlText(l.external_ref_no)})` : ''}</p>` : '',
+  ].join('');
+
+  const raw = b.userRequestDetails && typeof b.userRequestDetails === 'object' ? b.userRequestDetails : {};
+  const check = prepareNewTicket({
+    title, description, ticketType,
+    priority: oneOf(b.priority, 'Priority', TICKET_PRIORITIES, l.urgency === 'Normal' ? 'Medium' : 'High'),
+    targetSystem: str(b.targetSystem, 'System', 120) || undefined,
+    hardwareDeviceType: ticketType === 'Hardware Maintenance' ? (str(b.hardwareDeviceType, 'Device type', 60) || 'Other Device') : undefined,
+    userRequestAction: ticketType === 'User Request' ? b.userRequestAction : undefined,
+    // The official request is the archived letter: its number and date are filled in unless given.
+    userRequestDetails: ticketType === 'User Request' ? {
+      ...raw,
+      requestNumber: String(raw.requestNumber || l.external_ref_no || l.number),
+      requestDate: raw.requestDate || l.external_ref_date || l.letter_date || l.received_or_sent_date,
+    } : undefined,
+    tags: ['أرشيف', l.number],
+    attachments,
+  });
+  if (!check.ok) throw bad(check.error);
+  const ticket = await TicketModel.createTicket(check.payload, ticketActor(req as any));
+  // TicketModel returns the ticket number as `id`; the link keeps the database id.
+  const tRow = (await q<any>('SELECT id FROM tickets WHERE ticket_no = $1 ORDER BY id DESC LIMIT 1', [ticket.ticketNo]))[0];
+  const ticketDbId = tRow ? Number(tRow.id) : Number(String(ticket.ticketNo).replace(/^.*-/, ''));
+  await q('INSERT INTO las_ticket_links (letter_id, ticket_id, ticket_no, created_by_uid, created_by_name) VALUES ($1,$2,$3,$4,$5)',
+    [l.id, ticketDbId, ticket.ticketNo, ctx.uid, ctx.name]);
+  await audit(ctx, 'CreateTicket', 'Letter', l.id, l.number, { ticketId: ticketDbId, ticketNo: ticket.ticketNo, ticketType, withScan: attachments.length > 0 }, failClosed(l));
+  res.status(201).json({ success: true, data: { ticketId: ticketDbId, ticketNo: ticket.ticketNo } });
 }));
 
 /**

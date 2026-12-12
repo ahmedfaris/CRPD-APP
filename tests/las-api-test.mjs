@@ -310,6 +310,21 @@ check('storage check verifies every file checksum (FN-4)', vs.s === 200 && vs.d.
 check('only the administrator runs the storage check', (await L('POST', '/storage/verify', 'clerk')).s === 403);
 check('storage status shows the last check', (await L('GET', '/storage/status', 'admin')).d.data.lastCheck?.ok === true);
 
+console.log('\n=== ticket from an archived letter ===');
+const tkBody = { ticketType: 'User Request', userRequestAction: 'Create New User', userRequestDetails: { targetFullName: 'موظف جديد', targetUsername: 'new.user', targetDepartment: 'قسم الشكاوى' }, description: 'طلب إنشاء حساب' };
+const tk = await L('POST', `/letters/${in1.d.data.id}/tickets`, 'clerk', tkBody);
+check('registry clerk opens a ticket from an archived letter', tk.s === 201 && /^TCK-/.test(tk.d.data.ticketNo), tk.d);
+const tkt = (await api('GET', `/api/tickets/${tk.d.data.ticketId}`, T('clerk'))).d?.data;
+check('the ticket carries the letter: title, archive number, request number/date, scan', tkt && tkt.title === in1.d.data.subject && tkt.description.includes(in1.d.data.number)
+  && tkt.userRequestDetails?.requestNumber === 'M/123' && tkt.userRequestDetails?.requestDate === '2026-11-01' && (tkt.attachments || []).length === 1 && /\.pdf$/.test(tkt.attachments[0].fileName), tkt);
+const tkDet = (await L('GET', `/letters/${in1.d.data.id}`, 'clerk')).d.data;
+check('the record lists its linked ticket', tkDet.tickets?.length === 1 && tkDet.tickets[0].ticketNo === tk.d.data.ticketNo && !!tkDet.tickets[0].ticketStatus && tkDet.permissions.ticket, tkDet.tickets);
+check('opening the ticket is in the record history', (tkDet.history || []).some(h => h.action === 'CreateTicket' && h.details.ticketNo === tk.d.data.ticketNo));
+check('user-request rules still apply (username required)', (await L('POST', `/letters/${in1.d.data.id}/tickets`, 'clerk', { ...tkBody, userRequestDetails: { targetDepartment: 'x' } })).s === 400);
+check('confidential records cannot open tickets', (await L('POST', `/letters/${conf.id}/tickets`, 'clerk', tkBody)).s === 403);
+check('someone who cannot see the record cannot open a ticket from it', (await L('POST', `/letters/${in1.d.data.id}/tickets`, 'clerk2', tkBody)).s === 403);
+check('an unarchived draft cannot open a ticket', (await L('POST', `/letters/${rej.d.data.id}/tickets`, 'emp', { ...tkBody, ticketType: 'Systems Troubleshoot' })).s === 400);
+
 console.log('\n=== tags (وسوم) ===');
 const tg = await L('POST', '/letters/incoming', 'clerk', incoming({ subject: 'كتاب بوسوم', tags: ['شكاوى المواطنين', '#عاجل', 'عاجل ', '  '] }));
 check('tags given at registration are saved, cleaned and de-duplicated', tg.s === 201 && JSON.stringify((await L('GET', `/letters/${tg.d.data.id}`, 'clerk')).d.data.tags) === JSON.stringify(['شكاوى المواطنين', 'عاجل']));

@@ -40,6 +40,7 @@ export function LasApp({ onBackToMetro }: { onBackToMetro: () => void }) {
   const [loadError, setLoadError] = useState('');
   const [view, setView] = useState<View>('inbox');
   const [openId, setOpenId] = useState<number | null>(null);
+  const [ticketFor, setTicketFor] = useState<number | null>(null); // open the ticket form on this record once
   const [refreshKey, setRefreshKey] = useState(0);
   const [focusSearch, setFocusSearch] = useState(0);
   // A tag picked anywhere (record screen, lists): Search and archive shows the records carrying it.
@@ -158,7 +159,7 @@ export function LasApp({ onBackToMetro }: { onBackToMetro: () => void }) {
   const nav = groups.flatMap(g => g.items);
   // Icons only on wide screens when collapsed; the open menu on narrow screens always shows labels.
   const iconsOnly = collapsed && !menuOpen;
-  const done = (id: number, message: string) => { setFlash(message); state.announce(message); setRefreshKey(k => k + 1); go('inbox'); setOpenId(id); };
+  const done = (id: number, message: string, opts?: { openTicket?: boolean }) => { setFlash(message); state.announce(message); setRefreshKey(k => k + 1); go('inbox'); setTicketFor(opts?.openTicket ? id : null); setOpenId(id); };
   const titles: Record<View, string> = Object.fromEntries(nav.map(n => [n.id, n.label])) as any;
 
   return (
@@ -242,7 +243,7 @@ export function LasApp({ onBackToMetro }: { onBackToMetro: () => void }) {
               {view === 'inbox' && <InboxView refreshKey={refreshKey} />}
               {view === 'mailIn' && <MailboxView direction="IN" refreshKey={refreshKey} />}
               {view === 'mailOut' && <MailboxView direction="OUT" refreshKey={refreshKey} />}
-              {view === 'capture' && <CaptureView onRegistered={(id, m) => { setFlash(m); setRefreshKey(k => k + 1); setOpenId(id); }} />}
+              {view === 'capture' && <CaptureView onRegistered={(id, m, opts) => { setFlash(m); setRefreshKey(k => k + 1); setTicketFor(opts?.openTicket ? id : null); setOpenId(id); }} />}
               {view === 'incoming' && <IncomingForm onDone={done} />}
               {view === 'outgoing' && <OutgoingForm onDone={done} />}
               {view === 'mutalaa' && <MutalaaForm onDone={done} />}
@@ -256,7 +257,7 @@ export function LasApp({ onBackToMetro }: { onBackToMetro: () => void }) {
         </div>
         {/* Screen-reader announcements for results of actions (AR-2) */}
         <div aria-live="polite" role="status" className="sr-only">{live}</div>
-        {openId !== null && <LetterDetail key={openId} id={openId} onClose={() => setOpenId(null)} onChanged={() => setRefreshKey(k => k + 1)} />}
+        {openId !== null && <LetterDetail key={openId} id={openId} startTicket={ticketFor === openId} onClose={() => { setOpenId(null); setTicketFor(null); }} onChanged={() => setRefreshKey(k => k + 1)} />}
         {showPrefs && (
           <Modal title={tr('إعدادات العرض وإمكانية الوصول', 'Display and accessibility settings')} onClose={() => setShowPrefs(false)}>
             <div className="space-y-4">

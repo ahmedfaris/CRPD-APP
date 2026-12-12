@@ -6,7 +6,7 @@ import {
   URGENCY, CONF, REPORT_KIND, CONTACT_TYPE, pick, Modal,
 } from './ui';
 
-interface FormProps { onDone: (letterId: number, message: string) => void; preset?: Record<string, any> }
+interface FormProps { onDone: (letterId: number, message: string, opts?: { openTicket?: boolean }) => void; preset?: Record<string, any> }
 
 function useSubmit() {
   const [busy, setBusy] = useState(false);
@@ -106,7 +106,7 @@ export function IncomingForm({ onDone, preset, captureDocId }: FormProps & { cap
   const [v, setV] = useState<any>({
     unitId: me.registryUnits.length === 1 ? String(me.registryUnits[0]) : '', headOffice: false, contactId: '', externalRefNo: '', externalRefDate: '', receivedDate: me.today,
     letterDate: '', subject: '', summary: '', tags: [], categoryId: '', urgency: 'Normal', confidentiality: 'Normal', namedUserUids: [], pagesCount: '', attachmentsCount: '',
-    building: '', room: '', cabinet: '', shelf: '', box: '', ...preset,
+    building: '', room: '', cabinet: '', shelf: '', box: '', openTicket: false, ...preset,
   });
   const [files, setFiles] = useState<PickedFile[]>([]);
   const [duplicate, setDuplicate] = useState<string[] | null>(null);
@@ -118,13 +118,13 @@ export function IncomingForm({ onDone, preset, captureDocId }: FormProps & { cap
     if (!v.contactId) return s.setError(tr('اختر الجهة المرسلة من دليل المراسلين.', 'Choose the sender from the address book.'));
     if (!v.subject.trim()) return s.setError(tr('اكتب موضوع الكتاب.', 'Enter the subject of the letter.'));
     const r = await las('/letters/incoming', 'POST', {
-      ...v, unitId: Number(v.unitId), contactId: Number(v.contactId), categoryId: v.categoryId || null, pagesCount: v.pagesCount || null, attachmentsCount: v.attachmentsCount || null,
+      ...v, openTicket: undefined, unitId: Number(v.unitId), contactId: Number(v.contactId), categoryId: v.categoryId || null, pagesCount: v.pagesCount || null, attachmentsCount: v.attachmentsCount || null,
       physicalLocation: { building: v.building, room: v.room, cabinet: v.cabinet, shelf: v.shelf, box: v.box }, files, confirmDuplicate,
       captureDocId: captureDocId || undefined,
     });
     if (r.code === 'DUPLICATE') { setDuplicate(r.raw.existing || []); return; }
     if (!r.ok) return s.setError(r.error || '');
-    onDone(r.data.id, tr(`تم تسجيل الكتاب بالرقم ${r.data.number}`, `Letter registered as ${r.data.number}`));
+    onDone(r.data.id, tr(`تم تسجيل الكتاب بالرقم ${r.data.number}`, `Letter registered as ${r.data.number}`), { openTicket: v.openTicket && v.confidentiality === 'Normal' });
   });
 
   if (me.registryUnits.length === 0) return <Notice kind="warn">{tr('تسجيل الوارد متاح لموظف الصادرة والواردة ورؤساء الوحدات فقط.', 'Only correspondence clerks and unit heads register incoming letters.')}</Notice>;
@@ -173,7 +173,13 @@ export function IncomingForm({ onDone, preset, captureDocId }: FormProps & { cap
           </fieldset>
         </div>
       </Section>
-      <div className="flex justify-end">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <label className="flex items-center gap-2 text-sm font-semibold cursor-pointer">
+          <input type="checkbox" className="w-5 h-5 accent-blue-800" checked={v.openTicket} disabled={v.confidentiality !== 'Normal'} onChange={e => set({ openTicket: e.target.checked })} data-testid="open-ticket-after" />
+          {v.confidentiality === 'Normal'
+            ? tr('إنشاء تذكرة للفريق الفني بعد التسجيل (مثل طلب مستخدم)', 'Open a ticket for the technical team after registering (e.g. a user request)')
+            : tr('لا تُنشأ تذاكر من الكتب السرية', 'Confidential letters cannot open tickets')}
+        </label>
         <Btn type="submit" variant="primary" disabled={s.busy}><Save className="w-4 h-4" aria-hidden="true" />{s.busy ? tr('جارٍ التسجيل…', 'Registering…') : tr('تسجيل وإصدار الرقم', 'Register and issue the number')}</Btn>
       </div>
       {duplicate && (

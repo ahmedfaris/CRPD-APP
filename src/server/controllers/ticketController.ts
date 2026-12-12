@@ -12,6 +12,72 @@ function getParam(val: string | string[] | undefined): string {
   return Array.isArray(val) ? val[0] : val;
 }
 
+export interface NewTicketCheck { ok: boolean; payload?: any; status?: number; error?: string; code?: string; fields?: string[] }
+
+/**
+ * Validate a new ticket and build what is stored. Used by the ticket form and by other
+ * modules that open tickets (the letters archive), so both follow the same rules.
+ */
+export function prepareNewTicket(input: any): NewTicketCheck {
+  const req = { body: { ...(input || {}) } };
+  const { title, description, ticketType } = req.body;
+  if (typeof title !== 'string' || typeof description !== 'string') return { ok: false, status: 400, error: 'Title and description must be text' };
+  if (!title || !title.trim()) return { ok: false, status: 400, error: 'Ticket title is required' };
+  if (!description || !description.trim()) return { ok: false, status: 400, error: 'Ticket description is required' };
+
+  // User-account requests: creating, suspending or changing an account needs the username,
+  // its department, and the official request's number and date.
+  if (ticketType === 'User Request') {
+    const action = req.body.userRequestAction;
+    if (!action || !(USER_REQUEST_ACTION_LIST as readonly string[]).includes(action)) return { ok: false, status: 400, error: 'Choose the requested action' };
+    const raw = req.body.userRequestDetails && typeof req.body.userRequestDetails === 'object' ? req.body.userRequestDetails : {};
+    const clean = (v: unknown, max: number) => String(v ?? '').trim().slice(0, max);
+    const details = {
+      targetFullName: clean(raw.targetFullName, 200),
+      targetUsername: clean(raw.targetUsername, 120),
+      targetDepartment: clean(raw.targetDepartment, 200),
+      requestNumber: clean(raw.requestNumber, 60),
+      requestDate: isValidIsoDate(raw.requestDate) ? String(raw.requestDate) : '',
+      roleOrPermissions: clean(raw.roleOrPermissions, 1000),
+      businessJustification: clean(raw.businessJustification, 4000),
+    };
+    // Latest calendar date anywhere (UTC+14), so a request dated "today" is never rejected.
+    const latestToday = new Date(Date.now() + 14 * 3600 * 1000).toISOString().slice(0, 10);
+    const missing = missingUserRequestFields(action, details, latestToday);
+    if (missing.length) return { ok: false, status: 400, error: `Missing or invalid user request fields: ${missing.join(', ')}`, fields: missing };
+    req.body.userRequestDetails = details;
+  } else {
+    delete req.body.userRequestAction;
+    delete req.body.userRequestDetails;
+  }
+
+  // User requirement: Any ticket submitted by any user is sent to technical teams
+  // New tickets always start as Open / New; status, stage and requester come from the
+  // workflow and the session, never from the submitted form.
+  const { status: _s, stage: _st, requesterId: _r, createdBy: _c, assigneeId: _a, ...body } = req.body || {};
+  if (body.attachments !== undefined) {
+    if (!Array.isArray(body.attachments) || body.attachments.length > 10) return { ok: false, status: 400, error: 'Attachments must be a list of at most 10 files.' };
+    if (body.attachments.some((a: any) => !TicketArchiveService.detectAttachmentType(a?.dataUrl))) {
+      return { ok: false, status: 400, code: 'FILE_TYPE_NOT_ALLOWED', error: 'Only JPEG or PNG pictures and PDF files can be attached.' };
+    }
+  }
+  return { ok: true, payload: { ...body, status: 'Open', stage: 'New', assignedTeam: 'Technical Team', teamId: body.teamId || 'tech-team' } };
+}
+
+/** The acting user, from the verified session token only. */
+export function ticketActor(req: AuthRequest) {
+  const u: any = req.user || {};
+  return {
+    uid: String(u.uid || u.id || u.sub || ''),
+    id: String(u.id || u.uid || u.sub || ''),
+    fullName: u.fullName || u.displayName || u.name || u.email || 'User',
+    email: u.email || '',
+    role: u.role || 'Employee',
+    userType: u.userType || (u.role === 'Admin' ? 'System Admin' : u.role === 'Agent' ? 'Technical' : 'Operational User'),
+    department: u.department || 'Unassigned',
+  };
+}
+
 export class TicketController {
   /**
    * Resolve the acting user from the verified session token only.
@@ -19,16 +85,7 @@ export class TicketController {
    * trusting it would let any caller act as any user or role.
    */
   private static getActor(req: AuthRequest) {
-    const u = req.user || {};
-    return {
-      uid: String(u.uid || u.id || u.sub || ''),
-      id: String(u.id || u.uid || u.sub || ''),
-      fullName: u.fullName || u.displayName || u.name || u.email || 'User',
-      email: u.email || '',
-      role: u.role || 'Employee',
-      userType: u.userType || (u.role === 'Admin' ? 'System Admin' : u.role === 'Agent' ? 'Technical' : 'Operational User'),
-      department: u.department || 'Unassigned',
-    };
+    return ticketActor(req);
   }
 
   /**
@@ -199,76 +256,12 @@ export class TicketController {
    */
   static async createTicket(req: AuthRequest, res: Response) {
     try {
-      const { title, description, ticketType, assignedTeam, priority } = req.body;
       const actor = TicketController.getActor(req);
-
-      if (typeof title !== 'string' || typeof description !== 'string') {
-        return res.status(400).json({ success: false, error: 'Title and description must be text' });
+      const check = prepareNewTicket(req.body);
+      if (!check.ok) {
+        return res.status(check.status || 400).json({ success: false, error: check.error, ...(check.code ? { code: check.code } : {}), ...(check.fields ? { fields: check.fields } : {}) });
       }
-      if (!title || !title.trim()) {
-        return res.status(400).json({
-          success: false,
-          error: 'Ticket title is required',
-        });
-      }
-
-      if (!description || !description.trim()) {
-        return res.status(400).json({
-          success: false,
-          error: 'Ticket description is required',
-        });
-      }
-
-      // User-account requests: creating, suspending or changing an account needs the username,
-      // its department, and the official request's number and date.
-      if (ticketType === 'User Request') {
-        const action = req.body.userRequestAction;
-        if (!action || !(USER_REQUEST_ACTION_LIST as readonly string[]).includes(action)) {
-          return res.status(400).json({ success: false, error: 'Choose the requested action' });
-        }
-        const raw = req.body.userRequestDetails && typeof req.body.userRequestDetails === 'object' ? req.body.userRequestDetails : {};
-        const clean = (v: unknown, max: number) => String(v ?? '').trim().slice(0, max);
-        const details = {
-          targetFullName: clean(raw.targetFullName, 200),
-          targetUsername: clean(raw.targetUsername, 120),
-          targetDepartment: clean(raw.targetDepartment, 200),
-          requestNumber: clean(raw.requestNumber, 60),
-          requestDate: isValidIsoDate(raw.requestDate) ? String(raw.requestDate) : '',
-          roleOrPermissions: clean(raw.roleOrPermissions, 1000),
-          businessJustification: clean(raw.businessJustification, 4000),
-        };
-        // Latest calendar date anywhere (UTC+14), so a request dated "today" is never rejected.
-        const latestToday = new Date(Date.now() + 14 * 3600 * 1000).toISOString().slice(0, 10);
-        const missing = missingUserRequestFields(action, details, latestToday);
-        if (missing.length) {
-          return res.status(400).json({ success: false, error: `Missing or invalid user request fields: ${missing.join(', ')}`, fields: missing });
-        }
-        req.body.userRequestDetails = details;
-      } else {
-        delete req.body.userRequestAction;
-        delete req.body.userRequestDetails;
-      }
-
-      // User requirement: Any ticket submitted by any user is sent to technical teams
-      // New tickets always start as Open / New; status, stage and requester come from the
-      // workflow and the session, never from the submitted form.
-      const { status: _s, stage: _st, requesterId: _r, createdBy: _c, assigneeId: _a, ...body } = req.body || {};
-      const ticketPayload = {
-        ...body,
-        status: 'Open',
-        stage: 'New',
-        assignedTeam: 'Technical Team',
-        teamId: body.teamId || 'tech-team',
-      };
-
-      if (body.attachments !== undefined) {
-        if (!Array.isArray(body.attachments) || body.attachments.length > 10) {
-          return res.status(400).json({ success: false, error: 'Attachments must be a list of at most 10 files.' });
-        }
-        if (body.attachments.some((a: any) => !TicketArchiveService.detectAttachmentType(a?.dataUrl))) {
-          return res.status(400).json({ success: false, code: 'FILE_TYPE_NOT_ALLOWED', error: 'Only JPEG or PNG pictures and PDF files can be attached.' });
-        }
-      }
+      const ticketPayload = check.payload;
 
       const newTicket = await TicketModel.createTicket(ticketPayload, actor);
 

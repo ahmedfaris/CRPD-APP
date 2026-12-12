@@ -8,10 +8,11 @@ import {
 } from './ui';
 import { OutgoingForm } from './Forms';
 import { MoveCabinetButton, cabinetLabel } from './Cabinets';
+import { RecordTickets } from './RecordTickets';
 
 type Dialog = null | { kind: string; payload?: any };
 
-export function LetterDetail({ id, onClose, onChanged }: { key?: React.Key; id: number; onClose: () => void; onChanged: () => void }) {
+export function LetterDetail({ id, onClose, onChanged, startTicket }: { key?: React.Key; id: number; onClose: () => void; onChanged: () => void; startTicket?: boolean }) {
   const S = useLas();
   const { tr, ar, lang, unitName, unitById, userName, categoryName, fmtDate, fmtTime, me, users, units, categories, announce } = S;
   const [l, setL] = useState<any>(null);
@@ -152,6 +153,7 @@ export function LetterDetail({ id, onClose, onChanged }: { key?: React.Key; id: 
                 : tr('مسودة (تنتقل إلى خزانتها عند الاعتماد)', 'Draft (moves to its cabinet when approved)'))}
               {me.isSysAdmin && row(tr('موقع الحفظ (للمسؤول)', 'Storage location (administrator)'), l.folderPath && <span className="font-mono text-xs break-all" dir="ltr">{l.folderPath}</span>)}
             </dl>
+            <RecordTickets l={l} autoOpen={startTicket} onCreated={(m) => { setMsg(m); load(); onChanged(); }} />
             {l.body && <Section title={tr('نص الكتاب', 'Text')}><p className="whitespace-pre-wrap text-base leading-8">{l.body}</p></Section>}
             {l.mutalaa && (
               <Section title={tr('المطالعة', "Mutala'a")}>

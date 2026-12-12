@@ -22,7 +22,8 @@ async function openCaptureFile(id: number) {
   return URL.createObjectURL(await r.blob());
 }
 
-export function CaptureView({ onRegistered }: { onRegistered: (letterId: number, msg: string) => void }) {
+type Registered = (letterId: number, msg: string, opts?: { openTicket?: boolean }) => void;
+export function CaptureView({ onRegistered }: { onRegistered: Registered }) {
   const { tr, me } = useLas();
   const [tab, setTab] = useState<Tab>('queue');
   const tabs: Array<[Tab, string]> = [
@@ -53,7 +54,7 @@ export function CaptureView({ onRegistered }: { onRegistered: (letterId: number,
 // =======================================================================================
 // Indexing queue
 // =======================================================================================
-function QueueTab({ onRegistered }: { onRegistered: (letterId: number, msg: string) => void }) {
+function QueueTab({ onRegistered }: { onRegistered: Registered }) {
   const { tr, ar, fmtTime, announce } = useLas();
   const [docs, setDocs] = useState<any[] | null>(null);
   const [err, setErr] = useState('');
@@ -93,12 +94,12 @@ function QueueTab({ onRegistered }: { onRegistered: (letterId: number, msg: stri
           ))}
         </ul>
       )}
-      {sel && <ReviewDialog doc={sel} onClose={() => setSel(null)} onDone={(letterId, msg) => { setSel(null); load(); announce(msg); if (letterId) onRegistered(letterId, msg); }} />}
+      {sel && <ReviewDialog doc={sel} onClose={() => setSel(null)} onDone={(letterId, msg, opts) => { setSel(null); load(); announce(msg); if (letterId) onRegistered(letterId, msg, opts); }} />}
     </div>
   );
 }
 
-function ReviewDialog({ doc, onClose, onDone }: { doc: any; onClose: () => void; onDone: (letterId: number | null, msg: string) => void }) {
+function ReviewDialog({ doc, onClose, onDone }: { doc: any; onClose: () => void; onDone: (letterId: number | null, msg: string, opts?: { openTicket?: boolean }) => void }) {
   const { tr, ar, units, contacts, me } = useLas();
   const [full, setFull] = useState<any>(null);
   const [url, setUrl] = useState<string | null>(null);
@@ -147,7 +148,7 @@ function ReviewDialog({ doc, onClose, onDone }: { doc: any; onClose: () => void;
           <Btn aria-pressed={mode === 'attach'} onClick={() => setMode('attach')}><Paperclip className="w-4 h-4" aria-hidden="true" />{tr('إرفاق بسجل موجود', 'Attach to an existing record')}</Btn>
           <Btn variant="danger" aria-pressed={mode === 'discard'} onClick={() => setMode('discard')}><Trash2 className="w-4 h-4" aria-hidden="true" />{tr('استبعاد', 'Discard')}</Btn>
         </div>
-        {mode === 'register' && <IncomingForm preset={preset} captureDocId={doc.id} onDone={(id, msg) => onDone(id, msg)} />}
+        {mode === 'register' && <IncomingForm preset={preset} captureDocId={doc.id} onDone={(id, msg, opts) => onDone(id, msg, opts)} />}
         {mode === 'attach' && (
           <form className="flex flex-wrap items-end gap-2" onSubmit={e => { e.preventDefault(); attach(); }}>
             <Field label={tr('رقم السجل', 'Record number')} hint={doc.attachTo ? tr('قُرئ من ملصق الرقم الموجود على الصفحة.', 'Read from the number label on the page.') : undefined}>
