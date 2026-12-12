@@ -9,6 +9,9 @@ coverage/
 
 # Letters archive runtime data and scanning agent build output
 /letters archive/
+# Archive storage encryption key (record.json of restricted/confidential records)
+/data/las-storage.key
+*.key.tmp
 /capture/
 /hotfolders/
 tools/scan-agent/bin/

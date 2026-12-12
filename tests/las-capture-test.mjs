@@ -73,7 +73,7 @@ const reg = await L('POST', '/letters/incoming', 'clerk', { unitId: U('D1-01'), 
 check('registered as a new incoming letter', reg.s === 201 && reg.d.data.number?.startsWith('IN/D1-01/'), reg.d);
 const rd = (await L('GET', `/letters/${reg.d.data.id}`, 'clerk')).d.data;
 const scan = rd.attachments[0];
-check('scan stored as the original scan, PDF/A-2B, with OCR text', rd.attachments.length === 1 && scan.isOriginalScan && scan.pdfaConformance === '2B' && scan.hasOcr && scan.fileName === 'original_scan.pdf', rd.attachments);
+check('scan stored as the original scan, PDF/A-2B, with OCR text', rd.attachments.length === 1 && scan.isOriginalScan && scan.pdfaConformance === '2B' && scan.hasOcr && /^IN-.+\.pdf$/.test(scan.fileName), rd.attachments);
 check('the scanned document is marked filed and cannot be used twice', (await L('POST', '/letters/incoming', 'clerk', { unitId: U('D1-01'), contactId: contact, subject: 'y', captureDocId: d1.id })).s === 400);
 const txt = (await L('GET', `/attachments/${scan.id}/text`, 'clerk')).d.data;
 check('accessible text view of the scan (OCR text)', txt.text.length > 200);
@@ -126,6 +126,11 @@ for (let i = 0; i < 90 && !conv; i++) {
   if (conv) check('PDF/A copy added next to the original JPEG, original marked done', conv.pdfaConformance === '2B' && conv.hasOcr && det.attachments.find(a => a.id === conv.sourceAttachmentId)?.ocrStatus === 'done', det.attachments);
 }
 check('conversion finished', !!conv);
+if (conv) {
+  const ad = (await L('GET', `/letters/${direct.d.data.id}`, 'admin')).d.data;
+  check('PDF/A is stored as the next version of the original, which is kept (FN-4)', ad.attachments.map(a => a.storedName).join('|') === 'original_v1.jpg|original_v2.pdf', ad.attachments.map(a => a.storedName));
+  check('PDF/A display name marks the version', /_v2\.pdf$/.test(ad.attachments.find(a => a.kind === 'pdfa').fileName), ad.attachments.map(a => a.fileName));
+}
 
 console.log('\n=== failures are kept and can be retried ===');
 const before2 = (await L('GET', '/capture/batches', 'clerk')).d.data.map(b => b.id);

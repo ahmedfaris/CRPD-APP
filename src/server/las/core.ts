@@ -1,11 +1,12 @@
 // Letters Archive System — core rules: unit tree and codes, user context and roles,
-// visibility and confidentiality, tamper-evident audit log, numbering and folder paths.
+// visibility and confidentiality, tamper-evident audit log, numbering and file storage.
 import crypto from 'crypto';
 import fs from 'fs';
 import path from 'path';
 import { AuthRequest, getEffectivePermissions } from '../../middleware/auth.ts';
 import { logger } from '../utils/logger.ts';
 import { q, q1 } from './db.ts';
+import { STORAGE_ROOT, storageDeps, storeRecordFile, readStored, syncRecord } from './storage.ts';
 
 // ---------------------------------------------------------------------------------------
 // Units
@@ -79,6 +80,7 @@ export async function loadUnits(): Promise<Map<number, Unit>> {
   }
   return units;
 }
+storageDeps.loadUnits = loadUnits;
 
 // ---------------------------------------------------------------------------------------
 // User context, roles and visibility (sections 2.3 and 3 of the specification)
@@ -176,14 +178,15 @@ export function actingFor(ctx: Ctx, unitId: number, pick: (r: RoleRow) => boolea
 export interface AccessRow {
   unit_id: number; confidentiality: string; created_by_uid: string; archived_by_uid: string | null; source?: string | null;
   named_user_uids: string[] | null; ref_uids: string[] | null; ref_units: number[] | null;
-  appr_units: number[] | null; mut_units: number[] | null;
+  appr_units: number[] | null; mut_units: number[] | null; cabinet_strict?: boolean | null;
 }
 /** Columns every query must select so canView() can decide (see AccessRow). */
 export const ACCESS_COLS = `
   (SELECT coalesce(array_agg(DISTINCT r.to_uid) FILTER (WHERE r.to_uid IS NOT NULL), '{}') FROM las_referrals r WHERE r.letter_id = l.id AND r.status <> 'Recalled') AS ref_uids,
   (SELECT coalesce(array_agg(DISTINCT r.to_unit_id) FILTER (WHERE r.to_unit_id IS NOT NULL), '{}') FROM las_referrals r WHERE r.letter_id = l.id AND r.status <> 'Recalled') AS ref_units,
   (SELECT coalesce(array_agg(DISTINCT a.approver_unit_id), '{}') FROM las_approvals a WHERE a.letter_id = l.id) AS appr_units,
-  (SELECT array_remove(ARRAY[m.current_level_unit_id, m.addressed_unit_id], NULL) FROM las_mutalaa_details m WHERE m.letter_id = l.id) AS mut_units`;
+  (SELECT array_remove(ARRAY[m.current_level_unit_id, m.addressed_unit_id], NULL) FROM las_mutalaa_details m WHERE m.letter_id = l.id) AS mut_units,
+  (SELECT c.strict FROM las_cabinets c WHERE c.id = l.cabinet_id) AS cabinet_strict`;
 
 /**
  * May this user see this record?
@@ -192,6 +195,7 @@ export const ACCESS_COLS = `
  *  - Normal: the unit visibility rule (own unit and below), or a unit it was referred to.
  *  - Confidential: unit heads only (and named people).
  *  - Sensitive: named people only.
+ *  - A record in a restricted cabinet (C4) is treated as at least Confidential.
  *  - A system administrator without a business role sees Normal records only.
  */
 export function canView(ctx: Ctx, l: AccessRow): boolean {
@@ -202,9 +206,10 @@ export function canView(ctx: Ctx, l: AccessRow): boolean {
   if (named) return true;
   const exact = exactHeadUnits(ctx);
   if ((l.appr_units || []).some(u => exact.has(u)) || (l.mut_units || []).some(u => exact.has(u))) return true;
-  if (l.confidentiality === 'Sensitive') return false;
+  const level = l.cabinet_strict && l.confidentiality === 'Normal' ? 'Confidential' : l.confidentiality;
+  if (level === 'Sensitive') return false;
   const refUnits = l.ref_units || [];
-  if (l.confidentiality === 'Confidential') {
+  if (level === 'Confidential') {
     const heads = headUnits(ctx);
     return heads.has(l.unit_id) || refUnits.some(u => heads.has(u));
   }
@@ -282,6 +287,8 @@ async function insertAuditRow(row: any) {
   lastHash = rowHash;
 }
 
+const RECORD_ENTITIES = new Set(['Letter', 'OutgoingLetter', 'IncomingExternalLetter', 'IncomingInternalLetter', 'Mutalaa', 'Report']);
+const READ_ACTIONS = new Set(['View', 'ViewText', 'Download', 'Print', 'Export']);
 export interface AuditOpts { onBehalfOf?: string | null; failClosed?: boolean; unitCode?: string | null }
 /**
  * Record a business operation. Details must hold ids, numbers, field names and metadata only —
@@ -312,6 +319,12 @@ export async function audit(ctx: Ctx | null, action: string, entity: string, ent
       fs.mkdirSync(path.dirname(BUFFER_FILE), { recursive: true });
       fs.appendFileSync(BUFFER_FILE, JSON.stringify(row) + '\n', 'utf8');
     } catch { /* nothing more can be done here; the technical log above is the alert */ }
+  }
+  // FN-5: keep the record's storage folder and record.json in step with its index fields.
+  if (entityId !== null && RECORD_ENTITIES.has(entity) && !READ_ACTIONS.has(action)) {
+    try { await syncRecord(Number(entityId)); } catch (e: any) {
+      logger.error('Record storage could not be updated for {RecordNumber}: {Error}', { LogType: 'Technical', RecordNumber: recordNumber || String(entityId), Error: e?.message });
+    }
   }
   logger.information('{Action} {RecordType} {RecordNumber} in {UnitCode} by {UserName}', {
     LogType: 'Audit', Action: action, RecordType: entity, RecordNumber: recordNumber || String(entityId ?? ''), UnitCode: row.unit_code || '-',
@@ -418,56 +431,10 @@ export async function issueNumber(ctx: Ctx, letterId: number, seqType: 'IN' | 'O
 }
 
 // ---------------------------------------------------------------------------------------
-// Folder structure and file storage (section 2.4). Files live outside the web root and are
-// served only through permission checks.
+// File storage (section 2.4): records live in cabinets, see storage.ts. Files are outside the
+// web root and are served only through permission checks.
 // ---------------------------------------------------------------------------------------
-export const ARCHIVE_ROOT = path.resolve(process.env.LAS_ARCHIVE_ROOT || path.join(process.cwd(), 'letters archive'));
-const AR_MONTHS = ['كانون_الثاني', 'شباط', 'آذار', 'نيسان', 'أيار', 'حزيران', 'تموز', 'آب', 'أيلول', 'تشرين_الأول', 'تشرين_الثاني', 'كانون_الأول'];
-const HEAD_OFFICE_NAMES: Record<UnitType, string> = { org: 'مكتب_رئيس_المؤسسة', directorate: 'مكتب_المدير', department: 'مكتب_رئيس_القسم', division: 'مكتب_مسؤول_الشعبة' };
-export const TYPE_FOLDERS: Record<string, string> = { letter: '01_الكتب_الرسمية', mutalaa: '02_المطالعات', report: '03_التقارير' };
-export const DIRECTION_FOLDERS: Record<string, string> = { 'OUT:internal': 'صادر_داخلي', 'OUT:external': 'صادر_خارجي', 'IN:internal': 'وارد_داخلي', 'IN:external': 'وارد_خارجي' };
-export const REPORT_KIND_FOLDERS: Record<string, string> = { periodic: 'دورية', field_visit: 'زيارات_ميدانية', committee: 'لجان', statistical: 'احصائية', external: 'خارجية' };
-
-export const safeSegment = (s: string) => String(s || '').normalize('NFC').trim().replace(/\s+/g, '_').replace(/[^\p{L}\p{N}_\-]/gu, '').slice(0, 80) || 'x';
-
-/** Folder chain of a unit from the institution down; codes come first so renaming never breaks paths. */
-export function unitFolder(ctx: Ctx, unitId: number, headOffice = false): string {
-  const chain = ancestors(ctx, unitId).reverse().map(id => ctx.units.get(id)!);
-  const parts = chain.map(u => `${u.code}_${safeSegment(u.nameAr)}`);
-  if (headOffice) { const u = chain[chain.length - 1]; parts.push(`${u.code}-00_${HEAD_OFFICE_NAMES[u.type]}`); }
-  return parts.join('/');
-}
-
-export function recordFolder(ctx: Ctx, l: any, reportKind?: string): string {
-  const when = baghdadToday(l.archived_at ? new Date(l.archived_at) : new Date());
-  const [year, month] = when.split('-');
-  const parts = [unitFolder(ctx, l.unit_id, l.head_office), year, TYPE_FOLDERS[l.archive_type]];
-  if (l.archive_type === 'letter') parts.push(DIRECTION_FOLDERS[`${l.direction}:${l.scope}`] || 'اخرى');
-  if (l.archive_type === 'report') parts.push(REPORT_KIND_FOLDERS[reportKind || 'periodic'] || 'دورية');
-  parts.push(`${month}_${AR_MONTHS[Number(month) - 1]}`);
-  parts.push(l.number ? l.number.replace(/[^\p{L}\p{N}\-]+/gu, '_') : `DRAFT_${l.id}`);
-  return parts.join('/');
-}
-
-/** Create the standard folders of every active unit for the current year. */
-export async function ensureUnitFolders(ctx: Ctx): Promise<number> {
-  const year = baghdadToday().slice(0, 4);
-  let made = 0;
-  for (const u of ctx.units.values()) {
-    if (!u.active) continue;
-    for (const headOffice of [false, true]) {
-      if (headOffice && u.type === 'division') continue;
-      const base = path.join(ARCHIVE_ROOT, unitFolder(ctx, u.id, headOffice), year);
-      const dirs = [
-        ...Object.values(DIRECTION_FOLDERS).map(d => path.join(base, TYPE_FOLDERS.letter, d)),
-        path.join(base, TYPE_FOLDERS.mutalaa),
-        ...Object.values(REPORT_KIND_FOLDERS).map(d => path.join(base, TYPE_FOLDERS.report, d)),
-      ];
-      for (const d of dirs) if (!fs.existsSync(d)) { fs.mkdirSync(d, { recursive: true }); made++; }
-    }
-  }
-  return made;
-}
+export const ARCHIVE_ROOT = STORAGE_ROOT;
 
 const FILE_TYPES: Array<{ ext: string; mime: string; magic: (b: Buffer) => boolean }> = [
   { ext: 'pdf', mime: 'application/pdf', magic: b => b.subarray(0, 5).toString('latin1') === '%PDF-' },
@@ -484,7 +451,7 @@ export const MAX_FILE_BYTES = 25 * 1024 * 1024;
  * Save an uploaded file (data URL) in the record's folder. The type is taken from the file's
  * real content, not its name; a SHA-256 checksum is stored to detect later tampering.
  */
-export async function saveAttachment(ctx: Ctx, letter: any, file: { name?: string; dataUrl?: string; isOriginalScan?: boolean; kind?: string }, reportKind?: string, version = 1) {
+export async function saveAttachment(ctx: Pick<Ctx, 'uid'>, letter: any, file: { name?: string; dataUrl?: string; isOriginalScan?: boolean; kind?: string }, reportKind?: string, version = 1) {
   const m = /^data:([^;,]*)(;base64)?,(.*)$/s.exec(String(file?.dataUrl || ''));
   if (!m || !m[2]) throw new Error('FILE_INVALID');
   const buf = Buffer.from(m[3], 'base64');
@@ -495,7 +462,7 @@ export async function saveAttachment(ctx: Ctx, letter: any, file: { name?: strin
 export const attachmentHooks: { afterOriginalScan: ((attachment: any, letter: any) => Promise<void>) | null } = { afterOriginalScan: null };
 
 export interface SaveOpts { name?: string; isOriginalScan?: boolean; kind?: string; ocrText?: string | null; pdfaConformance?: string | null; skipConversion?: boolean }
-export async function saveAttachmentBuffer(ctx: Pick<Ctx, 'uid' | 'units' | 'kids'>, letter: any, buf: Buffer, file: SaveOpts, reportKind?: string, version = 1) {
+export async function saveAttachmentBuffer(ctx: Pick<Ctx, 'uid'>, letter: any, buf: Buffer, file: SaveOpts, reportKind?: string, version = 1) {
   if (buf.length === 0) throw new Error('FILE_EMPTY');
   if (buf.length > MAX_FILE_BYTES) throw new Error('FILE_TOO_LARGE');
   const wantedExt = String(file.name || '').toLowerCase().split('.').pop() || '';
@@ -503,22 +470,12 @@ export async function saveAttachmentBuffer(ctx: Pick<Ctx, 'uid' | 'units' | 'kid
     || FILE_TYPES.find(t => t.magic(buf));
   if (!type) throw new Error('FILE_TYPE_NOT_ALLOWED');
 
-  const folder = recordFolder(ctx as Ctx, letter, reportKind);
-  const rec = folder.split('/').pop()!;
-  const count = await q1<any>('SELECT count(*)::int AS n FROM las_attachments WHERE letter_id = $1 AND is_original_scan = $2', [letter.id, !!file.isOriginalScan]);
-  const n = (count?.n || 0) + 1;
-  const fileName = file.isOriginalScan
-    ? (n === 1 ? `original_scan.${type.ext}` : `original_scan_v${n}.${type.ext}`)
-    : `${rec}_att${String(n).padStart(2, '0')}.${type.ext}`;
-  const rel = file.isOriginalScan ? `${folder}/${fileName}` : `${folder}/attachments/${fileName}`;
-  const abs = path.join(ARCHIVE_ROOT, rel);
-  fs.mkdirSync(path.dirname(abs), { recursive: true });
-  fs.writeFileSync(abs, buf, { flag: 'wx' });
+  const stored = await storeRecordFile(letter.id, buf, type.ext, file.isOriginalScan ? { original: true } : { newAttachment: true });
   const row = await q1<any>(
-    `INSERT INTO las_attachments (letter_id, file_name, original_name, mime, size, storage_path, sha256, is_original_scan, kind, version, uploaded_by, ocr_text, pdfa_conformance, ocr_status)
-     VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14) RETURNING *`,
-    [letter.id, fileName, String(file.name || fileName).slice(0, 200), type.mime, buf.length, rel, sha256(buf), !!file.isOriginalScan, file.kind || 'attachment', version, ctx.uid,
-      file.ocrText ?? null, file.pdfaConformance ?? null, file.pdfaConformance ? 'done' : null]);
+    `INSERT INTO las_attachments (letter_id, file_name, original_name, mime, size, storage_path, sha256, is_original_scan, kind, version, uploaded_by, ocr_text, pdfa_conformance, ocr_status, slot, file_version)
+     VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16) RETURNING *`,
+    [letter.id, stored.storedName, String(file.name || stored.storedName).slice(0, 200), type.mime, buf.length, stored.rel, sha256(buf), !!file.isOriginalScan, file.kind || 'attachment', version, ctx.uid,
+      file.ocrText ?? null, file.pdfaConformance ?? null, file.pdfaConformance ? 'done' : null, stored.slot, stored.version]);
   // Scans and images are converted to searchable PDF/A in the background.
   if (!file.skipConversion && !file.pdfaConformance && ['pdf', 'png', 'jpg', 'tif'].includes(type.ext) && (file.isOriginalScan || file.kind === 'attachment') && attachmentHooks.afterOriginalScan) {
     await q(`UPDATE las_attachments SET ocr_status = 'queued' WHERE id = $1`, [row.id]);
@@ -528,29 +485,7 @@ export async function saveAttachmentBuffer(ctx: Pick<Ctx, 'uid' | 'units' | 'kid
   return row;
 }
 
-/** After a draft receives its number: move its folder to the final place and rename its files. */
-export async function relocateLetterFiles(ctx: Ctx, before: any, after: any, reportKind?: string) {
-  const atts = await q<any>('SELECT * FROM las_attachments WHERE letter_id = $1', [after.id]);
-  const oldFolder = recordFolder(ctx, before, reportKind);
-  const newFolder = recordFolder(ctx, after, reportKind);
-  await q('UPDATE las_letters SET folder_path = $1 WHERE id = $2', [newFolder, after.id]);
-  if (oldFolder === newFolder || atts.length === 0) return;
-  const oldRec = oldFolder.split('/').pop()!; const newRec = newFolder.split('/').pop()!;
-  for (const a of atts) {
-    const newName = a.file_name.replace(oldRec, newRec);
-    const rel = a.is_original_scan ? `${newFolder}/${newName}` : `${newFolder}/attachments/${newName}`;
-    const from = path.join(ARCHIVE_ROOT, a.storage_path); const to = path.join(ARCHIVE_ROOT, rel);
-    if (fs.existsSync(from)) { fs.mkdirSync(path.dirname(to), { recursive: true }); fs.renameSync(from, to); }
-    await q('UPDATE las_attachments SET file_name = $1, storage_path = $2 WHERE id = $3', [newName, rel, a.id]);
-  }
-  try { fs.rmSync(path.join(ARCHIVE_ROOT, oldFolder), { recursive: true, force: true }); } catch { /* empty draft folder */ }
-}
-
 /** Read a stored file and check it against its checksum. */
 export function readAttachment(a: any): Buffer {
-  const abs = path.resolve(ARCHIVE_ROOT, a.storage_path);
-  if (!abs.startsWith(path.resolve(ARCHIVE_ROOT) + path.sep)) throw new Error('PATH_INVALID');
-  const buf = fs.readFileSync(abs);
-  if (sha256(buf) !== a.sha256) throw new Error('CHECKSUM_MISMATCH');
-  return buf;
+  return readStored(a.storage_path, a.sha256);
 }

@@ -34,6 +34,21 @@ export async function openAttachment(id: number, viaLetterId: number, fileName: 
   return true;
 }
 
+/** POST a request and save the file it returns (e.g. a ZIP export). */
+export async function downloadPost(path: string, body: any, fileName: string): Promise<{ ok: boolean; error?: string }> {
+  const token = localStorage.getItem('auth_token');
+  try {
+    const res = await fetch(`/api/las${path}`, { method: 'POST', headers: { 'Content-Type': 'application/json', ...(token ? { Authorization: `Bearer ${token}` } : {}) }, body: JSON.stringify(body) });
+    if (!res.ok) { const j = await res.json().catch(() => ({})); return { ok: false, error: j.error }; }
+    const url = URL.createObjectURL(await res.blob());
+    const a = document.createElement('a'); a.href = url; a.download = fileName; a.click();
+    setTimeout(() => URL.revokeObjectURL(url), 60_000);
+    return { ok: true };
+  } catch {
+    return { ok: false };
+  }
+}
+
 // ---- shared state ----------------------------------------------------------------------------
 export interface Unit { id: number; parentId: number | null; nameAr: string; nameEn: string; type: string; code: string; active: boolean }
 export interface Me {

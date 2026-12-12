@@ -2,9 +2,10 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { Search, Download, Printer, RefreshCw, Folder, Trash2, ShieldCheck } from 'lucide-react';
 import {
-  useLas, las, Field, Btn, Notice, UnitSelect, Section, StatusBadge, Flags, TagChips, inputCls, typeLabel, pick, downloadCsv, printHtml, escapeHtml,
+  useLas, las, Field, Btn, Notice, UnitSelect, Section, StatusBadge, Flags, TagChips, inputCls, typeLabel, pick, downloadCsv, downloadPost, printHtml, escapeHtml,
   STATUS_LABELS, URGENCY, INSTRUCTION, ROLE, REPORT_KIND, CONTACT_TYPE, UNIT_TYPE,
 } from './ui';
+import { CabinetsAdmin, useCabinets, cabinetLabel } from './Cabinets';
 
 const th = 'text-start py-2 px-2 font-bold';
 const td = 'py-2 px-2 align-top';
@@ -201,8 +202,10 @@ export function MailboxView({ direction, refreshKey }: { direction: 'IN' | 'OUT'
 
 export function ArchiveView({ refreshKey, focusSearch, tagSearch }: { refreshKey: number; focusSearch: number; tagSearch?: { tag: string; n: number } | null }) {
   const { tr, ar, categories, contacts, fmtDate, me } = useLas();
-  const [f, setF] = useState<any>({ q: '', tag: tagSearch?.tag || '', type: '', direction: '', scope: '', unitId: '', categoryId: '', status: '', urgency: '', from: '', to: '', contactId: '', reportKind: '', overdue: false });
+  const [f, setF] = useState<any>({ q: '', tag: tagSearch?.tag || '', type: '', direction: '', scope: '', unitId: '', categoryId: '', status: '', urgency: '', from: '', to: '', contactId: '', reportKind: '', cabinet: '', overdue: false });
   const [rows, setRows] = useState<any[] | null>(null);
+  const { cabinets } = useCabinets(refreshKey);
+  const [zipping, setZipping] = useState(false);
   const [err, setErr] = useState('');
   const [view, setView] = useState<'list' | 'folders'>('list');
   const set = (patch: any) => setF((x: any) => ({ ...x, ...patch }));
@@ -230,15 +233,30 @@ export function ArchiveView({ refreshKey, focusSearch, tagSearch }: { refreshKey
   useEffect(() => { las('/tags').then(r => { if (r.ok) setTagOptions(r.data || []); }); }, [refreshKey]);
 
   const exportCsv = () => rows && downloadCsv(`archive-${me.today}.csv`,
-    ['Number', 'Type', 'Unit', 'Subject', 'Party', 'Sender ref', 'Letter date', 'Status', 'Urgency', 'Confidentiality', 'Due', 'Archived by', 'Archived at', 'Folder', 'Tags'],
-    rows.map(l => [l.number, typeLabel(l, false), l.unitCode, l.subject, l.contactName, l.externalRefNo, l.letterDate, l.status, l.urgency, l.confidentiality, l.dueDate, l.archivedByName, l.archivedAt, l.folderPath, (l.tags || []).join('، ')]));
+    ['Number', 'Type', 'Unit', 'Subject', 'Party', 'Sender ref', 'Letter date', 'Status', 'Urgency', 'Confidentiality', 'Due', 'Archived by', 'Archived at', 'Cabinet', 'Archive year', 'Directorate', 'Department', 'Division', 'Tags'],
+    rows.map(l => [l.number, typeLabel(l, false), l.unitCode, l.subject, l.contactName, l.externalRefNo, l.letterDate, l.status, l.urgency, l.confidentiality, l.dueDate, l.archivedByName, l.archivedAt, l.cabinetCode || 'Draft', l.archiveYear, l.dirCode, l.deptCode, l.divCode, (l.tags || []).join('، ')]));
 
-  // Folder view: the same records grouped by their archive folder (unit / year / type / direction / month).
+  // FN-12: the files of the records found, in one ZIP with an index sheet.
+  const exportZip = async () => {
+    if (!rows?.length) return;
+    setZipping(true);
+    const ok = await downloadPost('/letters/export', { ids: rows.slice(0, 200).map(l => l.id) }, `LAS-export_${me.today}.zip`);
+    setZipping(false);
+    if (!ok.ok) setErr(ok.error || tr('تعذر التصدير.', 'The export failed.')); else setErr('');
+  };
+
+  // Navigation (2.4): the same records grouped by their index fields —
+  // directorate / department / division, then archiving year, then record type.
   const folders = useMemo(() => {
     const map = new Map<string, any[]>();
-    for (const l of rows || []) { const key = l.folderPath ? l.folderPath.split('/').slice(0, -1).join(' / ') : tr('مسودات', 'Drafts'); map.set(key, [...(map.get(key) || []), l]); }
+    for (const l of rows || []) {
+      const key = l.cabinetCode
+        ? [[l.dirCode, l.deptCode, l.divCode].filter(Boolean).join(' / ') || l.unitCode, l.archiveYear, typeLabel(l, ar)].join(' — ')
+        : tr('مسودات', 'Drafts');
+      map.set(key, [...(map.get(key) || []), l]);
+    }
     return [...map.entries()].sort((a, b) => a[0].localeCompare(b[0]));
-  }, [rows]);
+  }, [rows, ar]);
 
   return (
     <div className="space-y-4">
@@ -282,6 +300,7 @@ export function ArchiveView({ refreshKey, focusSearch, tagSearch }: { refreshKey
             <Field label={tr('من تاريخ', 'From date')}>{(p) => <input {...p} type="date" value={f.from} onChange={e => set({ from: e.target.value })} className={inputCls} />}</Field>
             <Field label={tr('إلى تاريخ', 'To date')}>{(p) => <input {...p} type="date" value={f.to} onChange={e => set({ to: e.target.value })} className={inputCls} />}</Field>
             <Field label={tr('نوع التقرير', 'Report kind')}>{(p) => <select {...p} value={f.reportKind} onChange={e => set({ reportKind: e.target.value })} className={inputCls}><option value="">{tr('الكل', 'All')}</option>{Object.entries(REPORT_KIND).map(([k, s]) => <option key={k} value={k}>{pick(s, ar)}</option>)}</select>}</Field>
+            <Field label={tr('الخزانة', 'Cabinet')}>{(p) => <select {...p} value={f.cabinet} onChange={e => set({ cabinet: e.target.value })} className={inputCls} data-testid="cabinet-filter"><option value="">{tr('الكل', 'All')}</option>{cabinets.map(c => <option key={c.id} value={c.code}>{cabinetLabel(c, ar)}</option>)}</select>}</Field>
             <label className="flex items-center gap-2 min-h-[42px] self-end text-sm font-semibold cursor-pointer"><input type="checkbox" className="w-5 h-5 accent-blue-800" checked={f.overdue} onChange={e => set({ overdue: e.target.checked })} />{tr('المتأخرة فقط', 'Overdue only')}</label>
           </div>
         </details>
@@ -289,7 +308,8 @@ export function ArchiveView({ refreshKey, focusSearch, tagSearch }: { refreshKey
           <Btn type="submit" variant="primary"><Search className="w-4 h-4" aria-hidden="true" />{tr('بحث', 'Search')}</Btn>
           <Btn onClick={() => { const empty = Object.fromEntries(Object.keys(f).map(k => [k, k === 'overdue' ? false : ''])); setF(empty); run(empty); }}>{tr('مسح', 'Clear')}</Btn>
           <Btn onClick={exportCsv} disabled={!rows?.length}><Download className="w-4 h-4" aria-hidden="true" />{tr('تصدير Excel (CSV)', 'Export to Excel (CSV)')}</Btn>
-          <Btn onClick={() => setView(view === 'list' ? 'folders' : 'list')} aria-pressed={view === 'folders'}><Folder className="w-4 h-4" aria-hidden="true" />{view === 'list' ? tr('عرض حسب المجلدات', 'Show by folder') : tr('عرض كقائمة', 'Show as list')}</Btn>
+          <Btn onClick={exportZip} disabled={!rows?.length || zipping} data-testid="export-zip"><Download className="w-4 h-4" aria-hidden="true" />{zipping ? tr('جارٍ التجهيز…', 'Preparing…') : tr('تنزيل الملفات (ZIP)', 'Download files (ZIP)')}</Btn>
+          <Btn onClick={() => setView(view === 'list' ? 'folders' : 'list')} aria-pressed={view === 'folders'}><Folder className="w-4 h-4" aria-hidden="true" />{view === 'list' ? tr('عرض حسب الوحدة والسنة والنوع', 'Group by unit, year and type') : tr('عرض كقائمة', 'Show as list')}</Btn>
         </div>
       </form>
       {err && <Notice kind="error">{err}</Notice>}
@@ -301,7 +321,7 @@ export function ArchiveView({ refreshKey, focusSearch, tagSearch }: { refreshKey
             <tbody>{rows.map(l => (
               <tr key={l.id} className="border-b border-slate-200">
                 <td className={td}><LetterLink id={l.id} number={l.number} subject={l.subject} /><TagChips tags={l.tags} onPick={pickTag} className="mt-1" /></td>
-                <td className={td}>{typeLabel(l, ar)}<div className="text-slate-700" dir="ltr">{l.unitCode}</div></td>
+                <td className={td}>{typeLabel(l, ar)}<div className="text-slate-700" dir="ltr">{l.unitCode}{l.cabinetCode ? ` · ${l.cabinetCode}` : ''}</div></td>
                 <td className={td}>{l.contactName || l.externalRefNo || '—'}</td>
                 <td className={td}>{fmtDate(l.letterDate || (l.archivedAt || l.createdAt || '').slice(0, 10))}{l.dueDate ? <div className="text-slate-700">{tr('الموعد', 'Due')}: {fmtDate(l.dueDate)}</div> : null}</td>
                 <td className={td}><div className="flex flex-wrap gap-1"><StatusBadge status={l.status} /><Flags l={l} /></div></td>
@@ -457,7 +477,8 @@ export function AdminView() {
 
       {me.isSysAdmin && (
         <>
-          <Section title={tr('الوحدات ورموزها', 'Units and their codes')} actions={<Btn onClick={async () => { const r = await las('/folders/sync', 'POST', {}); await done(r, tr(`أُنشئ ${r.data?.created ?? 0} مجلد.`, `${r.data?.created ?? 0} folders created.`)); }}><Folder className="w-4 h-4" aria-hidden="true" />{tr('إنشاء مجلدات الأرشيف', 'Create archive folders')}</Btn>}>
+          <CabinetsAdmin />
+          <Section title={tr('الوحدات ورموزها', 'Units and their codes')}>
             <p className="text-sm text-slate-700 mb-2">{tr('تُضاف الوحدات وتُسمّى من تطبيق «الهيكل التنظيمي». الرمز يُعطى تلقائياً ولا يتغير بعد صدور أرقام به. الوحدة الموقوفة تحتفظ بسجلاتها ولا تستقبل جديداً.', 'Units are added and named in the Organizational Structure app. A code is assigned automatically and cannot change once numbers were issued with it. A deactivated unit keeps its records but receives nothing new.')}</p>
             <div className="overflow-x-auto"><table className="w-full text-sm"><caption className="sr-only">{tr('الوحدات', 'Units')}</caption>
               <thead><tr className="border-b border-slate-300"><th scope="col" className={th}>{tr('الرمز', 'Code')}</th><th scope="col" className={th}>{tr('الوحدة', 'Unit')}</th><th scope="col" className={th}>{tr('المستوى', 'Level')}</th><th scope="col" className={th}>{tr('الحالة', 'State')}</th></tr></thead>

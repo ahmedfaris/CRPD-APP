@@ -1,5 +1,10 @@
 // API test of the Letters Archive System. Run against a FRESH database with the server on port 3000:  node tests/las-api-test.mjs
+// Set LAS_TEST_ARCHIVE to the server's archive folder to also check the files on disk.
+import fs from 'fs';
+import path from 'path';
 const B = 'http://localhost:3000';
+const ARCHIVE = process.env.LAS_TEST_ARCHIVE || '';
+const GUID = '[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}';
 let pass = 0, fail = 0;
 const check = (n, c, e = '') => { if (c) { pass++; console.log('PASS', n); } else { fail++; console.log('FAIL', n, typeof e === 'string' ? e : JSON.stringify(e).slice(0, 300)); } };
 const api = async (m, p, t, b) => {
@@ -61,10 +66,21 @@ check('incoming gets IN number automatically', in1.s === 201 && in1.d.data.numbe
 check('server stamps who archived, when and from where', in1.d.data.archivedByName === 'Clerk One' && !!in1.d.data.archivedAt && in1.d.data.archivedFromIp !== undefined);
 check('due date from category (15 days)', !!in1.d.data.dueDate && Math.round((new Date(in1.d.data.dueDate) - new Date(me.today)) / 864e5) === 15, in1.d.data.dueDate);
 const det1 = (await L('GET', `/letters/${in1.d.data.id}`, 'clerk')).d.data;
-check('folder follows the structure (unit/year/type/direction/month/number)', /^INS_.+\/D1_.+\/D1-01_.+\/\d{4}\/01_الكتب_الرسمية\/وارد_خارجي\/\d{2}_.+\/IN_D1-01_\d{4}_0001$/.test(det1.folderPath), det1.folderPath);
-check('files named original_scan / _att01 with checksum', det1.attachments.length === 2 && det1.attachments[0].fileName === 'original_scan.pdf' && det1.attachments[1].fileName === `IN_D1-01_${year}_0001_att01.pdf` && det1.attachments[0].sha256.length === 64, det1.attachments.map(a => a.fileName));
+check('incoming letter is filed in cabinet C1 under the archiving year', det1.cabinetCode === 'C1' && det1.storageYear === Number(year) && det1.dirCode === 'D1' && det1.deptCode === 'D1-01' && !det1.divCode, det1);
+check('storage path is hidden from users', det1.folderPath === undefined && det1.attachments[0].storedName === undefined);
+const adm1 = (await L('GET', `/letters/${in1.d.data.id}`, 'admin')).d.data;
+check('stored under <cabinet>/<year>/<GUID> (FN-1, FN-2)', new RegExp(`^C1/${year}/${GUID}$`).test(adm1.folderPath) && adm1.folderPath.endsWith(adm1.recordGuid), adm1.folderPath);
+check('stored names are original_v1 / att01_v1 (FN-3)', adm1.attachments.map(a => a.storedName).join('|') === 'original_v1.pdf|att01_v1.pdf', adm1.attachments.map(a => a.storedName));
+check('display names come from the index fields (FN-9)', det1.attachments[0].fileName === `IN-D1-01-${year}-0001_${me.today}_إحالة الشكوى المقدمة.pdf` && det1.attachments[1].fileName === `IN-D1-01-${year}-0001_${me.today}_إحالة الشكوى المقدمة_att01.pdf` && det1.attachments[0].sha256.length === 64, det1.attachments.map(a => a.fileName));
 const dl = await fetch(`${B}/api/las/attachments/${det1.attachments[0].id}/download`, { headers: { authorization: 'Bearer ' + T('clerk') } });
+const dlName = dl.headers.get('content-disposition') || '';
 check('download returns the file after permission check', dl.status === 200 && (await dl.text()).startsWith('%PDF'));
+check('download carries the display name (UTF-8)', dlName.includes(`filename*=UTF-8''${encodeURIComponent(det1.attachments[0].fileName)}`), dlName);
+if (ARCHIVE) {
+  const dir = path.join(ARCHIVE, adm1.folderPath);
+  const rec = JSON.parse(fs.readFileSync(path.join(dir, 'record.json'), 'utf8'));
+  check('files and record.json are on disk (FN-5)', fs.existsSync(path.join(dir, 'original_v1.pdf')) && fs.existsSync(path.join(dir, 'att01_v1.pdf')) && rec.number === in1.d.data.number && rec.cabinet.code === 'C1' && rec.unit.department === 'D1-01' && rec.files.length === 2 && rec.externalParty, rec);
+}
 check('download without login refused', (await fetch(`${B}/api/las/attachments/${det1.attachments[0].id}/download`)).status === 401);
 check('fake file type rejected', (await L('POST', `/letters/${in1.d.data.id}/attachments`, 'clerk', { files: [{ name: 'x.pdf', dataUrl: 'data:application/pdf;base64,' + Buffer.from('MZ evil exe').toString('base64') }] })).s === 400);
 const dup = await L('POST', '/letters/incoming', 'clerk', incoming({ externalRefNo: 'M/123' }));
@@ -146,11 +162,13 @@ check('receiving unit confirms receipt', (await L('POST', `/deliveries/${d2copy.
 const out2 = (await L('GET', `/letters/${did}`, 'emp')).d.data;
 check('sender sees who received it and when', out2.deliveries.find(d => d.id === d2copy.id).receivedByName === 'Clerk Two' && !!out2.deliveries.find(d => d.id === d2copy.id).receivedAt);
 const att = await L('POST', `/letters/outgoing`, 'head', { unitId: D101, scope: 'external', contactId: contact, subject: 'جواب الشكوى', body: 'نص', replyToLetterId: id1, files: [{ name: 'a.pdf', dataUrl: PDF }] });
+const draftFolder = (await L('GET', `/letters/${att.d.data.id}`, 'admin')).d.data.folderPath || '';
 const sub = await L('POST', `/letters/${att.d.data.id}/submit`, 'head');
 check('a head submitting their own unit letter is the final approver', sub.d.data.number === `OUT/D1-01/${year}/0001`, sub.d);
 check('reply closes the incoming follow-up (Replied)', (await L('GET', `/letters/${id1}`, 'head')).d.data.status === 'Replied');
-const moved = (await L('GET', `/letters/${att.d.data.id}`, 'head')).d.data;
-check('draft files move into the numbered folder', moved.attachments[0].fileName === `OUT_D1-01_${year}_0001_att01.pdf` && moved.folderPath.endsWith(`صادر_خارجي/${moved.folderPath.split('/').slice(-2)[0]}/OUT_D1-01_${year}_0001`), moved.folderPath);
+const moved = (await L('GET', `/letters/${att.d.data.id}`, 'admin')).d.data;
+check('approved draft moves from drafts/<GUID> to its cabinet, GUID kept (FN-6)', draftFolder.startsWith('drafts/') && moved.folderPath === `C1/${year}/${draftFolder.split('/')[1]}` && moved.attachments[0].storedName === 'att01_v1.pdf' && moved.attachments[0].fileName.startsWith(`OUT-D1-01-${year}-0001_`), { draftFolder, moved: moved.folderPath });
+if (ARCHIVE) check('the drafts folder is empty after the move', !fs.existsSync(path.join(ARCHIVE, draftFolder)) && fs.existsSync(path.join(ARCHIVE, moved.folderPath, 'att01_v1.pdf')));
 check('dispatch recorded (method, date, acknowledgement)', (await L('POST', `/letters/${att.d.data.id}/dispatch`, 'clerk', { method: 'Hand delivery', acknowledgement: 'استلمه موظف البريد' })).s === 200);
 check('bad dispatch method rejected', (await L('POST', `/letters/${att.d.data.id}/dispatch`, 'clerk', { method: 'Pigeon' })).s === 400);
 const rej = await L('POST', '/letters/outgoing', 'emp', { unitId: DIV, scope: 'external', contactId: contact, subject: 'مرفوض' });
@@ -252,7 +270,45 @@ check('code of an unused unit can change', (await L('PUT', `/units/${D102}`, 'ad
 check('-00 codes are reserved', (await L('PUT', `/units/${D102}`, 'admin', { code: 'D1-00' })).s === 400);
 await L('PUT', `/units/${D102}`, 'admin', { active: false });
 check('deactivated unit cannot receive new letters, records stay', (await L('POST', '/letters/outgoing', 'emp', { unitId: D1, scope: 'internal', toUnitIds: [D102], subject: 'x' })).s === 400);
-check('folders created for units and year', (await L('POST', '/folders/sync', 'admin')).d.data.created > 0);
+
+console.log('\n=== cabinets and storage (2.4) ===');
+const cabs = (await L('GET', '/cabinets', 'clerk')).d.data;
+check('four starter cabinets C1..C4', cabs.map(c => c.code).join(',') === 'C1,C2,C3,C4' && cabs.find(c => c.code === 'C4').strict, cabs);
+check('only the administrator adds cabinets', (await L('POST', '/cabinets', 'clerk', { code: 'C9', nameAr: 'x', nameEn: 'x' })).s === 403);
+const c5 = await L('POST', '/cabinets', 'admin', { code: 'c5', nameAr: 'خزانة العقود', nameEn: 'Contracts', archiveTypes: ['letter'], prefixes: ['CON'] });
+check('administrator adds a cabinet without code changes', c5.s === 201 && (await L('GET', '/cabinets', 'admin')).d.data.some(c => c.code === 'C5'));
+check('cabinet codes are unique and well-formed', (await L('POST', '/cabinets', 'admin', { code: 'C5', nameAr: 'x', nameEn: 'x' })).s === 400 && (await L('POST', '/cabinets', 'admin', { code: '../x', nameAr: 'x', nameEn: 'x' })).s === 400);
+const c2 = cabs.find(c => c.code === 'C2');
+check('the last cabinet of a record type cannot be deactivated', (await L('PUT', `/cabinets/${c2.id}`, 'admin', { active: false })).s === 400 && (await L('GET', '/cabinets', 'admin')).d.data.find(c => c.code === 'C2').active);
+check('a cabinet code cannot change', (await L('PUT', `/cabinets/${c2.id}`, 'admin', { code: 'C7' })).s === 400);
+await L('POST', `/letters/${sens.id}/attachments`, 'clerk', { files: [{ name: 'medical.pdf', dataUrl: PDF }] });
+const sensClerk = (await L('GET', `/letters/${sens.id}`, 'clerk')).d.data;
+check('sensitive records go to the restricted cabinet C4', sensClerk.cabinetCode === 'C4', sensClerk.cabinetCode);
+check('confidential display names carry number and date only (FN-11)', sensClerk.attachments.length === 1 && sensClerk.attachments[0].fileName === `${sens.number.replace(/\//g, '-')}_${me.today}_att01.pdf`, sensClerk.attachments.map(a => a.fileName));
+check('cabinet filter in search', (await L('GET', '/letters?cabinet=C4', 'clerk')).d.data.every(x => x.cabinetCode === 'C4') && (await L('GET', '/letters?cabinet=C4', 'clerk')).d.data.some(x => x.id === sens.id));
+if (ARCHIVE) {
+  const files = fs.readdirSync(path.join(ARCHIVE, 'C4', year));
+  const rec = JSON.parse(fs.readFileSync(path.join(ARCHIVE, 'C4', year, files[0], 'record.json'), 'utf8'));
+  check('record.json of C4 records is encrypted', rec.encrypted === true && rec.alg === 'AES-256-GCM' && !JSON.stringify(rec).includes('بيانات طبية'));
+}
+const mv = await L('POST', `/letters/${in1.d.data.id}/cabinet`, 'admin', { cabinetId: c5.d.data.id, reason: 'نقل تجريبي' });
+const afterMove = (await L('GET', `/letters/${in1.d.data.id}`, 'admin')).d.data;
+check('administrator moves a record to another cabinet, GUID kept', mv.s === 200 && afterMove.cabinetCode === 'C5' && afterMove.folderPath === `C5/${year}/${adm1.recordGuid}`, afterMove.folderPath);
+check('moving needs a reason and the administrator', (await L('POST', `/letters/${in1.d.data.id}/cabinet`, 'admin', { cabinetId: c2.id })).s === 400 && (await L('POST', `/letters/${in1.d.data.id}/cabinet`, 'clerk', { cabinetId: c2.id, reason: 'x' })).s === 403);
+check('the move is in the audit log', (afterMove.history || []).some(h => h.action === 'MoveCabinet' && h.details.from === 'C1' && h.details.to === 'C5'));
+const dl2 = await fetch(`${B}/api/las/attachments/${det1.attachments[0].id}/download`, { headers: { authorization: 'Bearer ' + T('clerk') } });
+check('files still open after the move (checksum verified)', dl2.status === 200 && (await dl2.text()).startsWith('%PDF'));
+await L('POST', `/letters/${in1.d.data.id}/cabinet`, 'admin', { cabinetId: cabs.find(c => c.code === 'C1').id, reason: 'إعادة' });
+const zip = await fetch(`${B}/api/las/letters/export`, { method: 'POST', headers: { 'content-type': 'application/json', authorization: 'Bearer ' + T('clerk') }, body: JSON.stringify({ ids: [in1.d.data.id, att.d.data.id] }) });
+const zipBuf = Buffer.from(await zip.arrayBuffer());
+const zipText = zipBuf.toString('utf8');
+check('several records export as one ZIP with an index sheet (FN-12)', zip.status === 200 && zipBuf.readUInt32LE(0) === 0x04034b50 && zipText.includes('index.csv') && zipText.includes(det1.attachments[1].fileName), zip.status);
+check('export refuses records the user cannot see', (await L('POST', '/letters/export', 'clerk2', { ids: [in1.d.data.id] })).s === 403);
+check('exports are audited', ((await L('GET', `/letters/${in1.d.data.id}`, 'clerk')).d.data.history || []).some(h => h.action === 'Export'));
+const vs = await L('POST', '/storage/verify', 'admin');
+check('storage check verifies every file checksum (FN-4)', vs.s === 200 && vs.d.data.ok && vs.d.data.files >= 3, vs.d?.data);
+check('only the administrator runs the storage check', (await L('POST', '/storage/verify', 'clerk')).s === 403);
+check('storage status shows the last check', (await L('GET', '/storage/status', 'admin')).d.data.lastCheck?.ok === true);
 
 console.log('\n=== tags (وسوم) ===');
 const tg = await L('POST', '/letters/incoming', 'clerk', incoming({ subject: 'كتاب بوسوم', tags: ['شكاوى المواطنين', '#عاجل', 'عاجل ', '  '] }));

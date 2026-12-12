@@ -5,7 +5,8 @@ import path from 'path';
 import crypto from 'crypto';
 import { logger } from '../../utils/logger.ts';
 import { q, q1 } from '../db.ts';
-import { ARCHIVE_ROOT, attachmentHooks, getSettings, audit, notify, usersWithRoleAt, HEAD_ROLES } from '../core.ts';
+import { attachmentHooks, getSettings, audit, notify, usersWithRoleAt, HEAD_ROLES } from '../core.ts';
+import { storeRecordFile, storedAbs } from '../storage.ts';
 import { checkTools } from './tools.ts';
 import { normalize, pageCount, readBarcodes, plan, ocrToPdfa, ACCEPTED_EXT } from './pipeline.ts';
 
@@ -196,8 +197,7 @@ export function friendlyError(technical: string): string {
 async function convertAttachment(b: any, workDir: string, opts: { languages: string; cleanFinal: boolean; jobs: number }) {
   const a = await q1<any>('SELECT * FROM las_attachments WHERE id = $1', [b.attachment_id]);
   if (!a || a.deleted_at) { await q(`UPDATE las_capture_batches SET status = 'done', finished_at = now() WHERE id = $1`, [b.id]); return; }
-  const src = path.resolve(ARCHIVE_ROOT, a.storage_path);
-  if (!src.startsWith(path.resolve(ARCHIVE_ROOT) + path.sep)) throw new Error('PATH_INVALID');
+  const src = storedAbs(a.storage_path);
   const ext = path.extname(src).toLowerCase() === '.tif' ? '.tif' : path.extname(src).toLowerCase();
   const local = path.join(workDir, `source${ext}`);
   fs.copyFileSync(src, local);
@@ -205,14 +205,13 @@ async function convertAttachment(b: any, workDir: string, opts: { languages: str
   const total = await pageCount(pdf);
   const r = await ocrToPdfa(pdf, { pageFrom: 1, pageTo: total, pages: Array.from({ length: total }, (_, i) => i + 1), meta: {}, barcodes: [], attachToNumber: null }, workDir, 1, opts);
   const buf = fs.readFileSync(r.pdfaPath);
-  const dir = path.dirname(a.storage_path);
-  const name = a.file_name.replace(/\.[^.]+$/, '') + '_pdfa.pdf';
-  const relPath = `${dir}/${name}`;
-  const target = path.join(ARCHIVE_ROOT, relPath);
-  fs.writeFileSync(target, buf);
-  await q(`INSERT INTO las_attachments (letter_id, file_name, original_name, mime, size, storage_path, sha256, is_original_scan, kind, version, uploaded_by, ocr_text, ocr_status, pdfa_conformance, source_attachment_id)
-           VALUES ($1,$2,$3,'application/pdf',$4,$5,$6,$7,'pdfa',$8,'system',$9,'done',$10,$11)`,
-    [a.letter_id, name, a.original_name, buf.length, relPath, r.sha256, a.is_original_scan, a.version, r.ocrText, r.conformance, a.id]);
+  // FN-4/FN-8: the searchable PDF/A is the next version of the same file (original_v2.pdf, att01_v2.pdf);
+  // the uploaded version is kept.
+  const stored = await storeRecordFile(a.letter_id, buf, 'pdf', a.slot ? { slot: a.slot } : a.is_original_scan ? { original: true } : { newAttachment: true });
+  const name = stored.storedName;
+  await q(`INSERT INTO las_attachments (letter_id, file_name, original_name, mime, size, storage_path, sha256, is_original_scan, kind, version, uploaded_by, ocr_text, ocr_status, pdfa_conformance, source_attachment_id, slot, file_version)
+           VALUES ($1,$2,$3,'application/pdf',$4,$5,$6,$7,'pdfa',$8,'system',$9,'done',$10,$11,$12,$13)`,
+    [a.letter_id, name, a.original_name, buf.length, stored.rel, r.sha256, a.is_original_scan, a.version, r.ocrText, r.conformance, a.id, stored.slot, stored.version]);
   await q(`UPDATE las_attachments SET ocr_status = 'done', ocr_text = $1 WHERE id = $2`, [r.ocrText, a.id]);
   await q(`UPDATE las_capture_batches SET status = 'done', pages = $1, finished_at = now(), error = NULL WHERE id = $2`, [total, b.id]);
   const l = await q1<any>('SELECT number FROM las_letters WHERE id = $1', [a.letter_id]);

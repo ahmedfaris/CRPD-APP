@@ -389,6 +389,43 @@ CREATE TRIGGER las_audit_no_change BEFORE UPDATE OR DELETE ON las_audit
 DROP TRIGGER IF EXISTS las_audit_no_truncate ON las_audit;
 CREATE TRIGGER las_audit_no_truncate BEFORE TRUNCATE ON las_audit
   FOR EACH STATEMENT EXECUTE FUNCTION las_audit_immutable();
+
+-- Cabinets (SRS 2.4.1): one per archive type; everything that describes a record is in its
+-- index fields, not in where it is stored. The administrator can add cabinets later.
+CREATE TABLE IF NOT EXISTS las_cabinets (
+  id SERIAL PRIMARY KEY,
+  code TEXT NOT NULL UNIQUE,
+  name_ar TEXT NOT NULL,
+  name_en TEXT NOT NULL,
+  archive_types JSONB NOT NULL DEFAULT '[]'::jsonb,
+  prefixes JSONB NOT NULL DEFAULT '[]'::jsonb,
+  strict BOOLEAN NOT NULL DEFAULT FALSE,
+  active BOOLEAN NOT NULL DEFAULT TRUE,
+  created_at TIMESTAMPTZ DEFAULT now(),
+  updated_at TIMESTAMPTZ DEFAULT now()
+);
+INSERT INTO las_cabinets (code, name_ar, name_en, archive_types, prefixes, strict) VALUES
+  ('C1', 'خزانة الكتب الرسمية', 'Official Letters', '["letter"]', '["IN","OUT","MEMO"]', FALSE),
+  ('C2', 'خزانة المطالعات', 'Mutala''at', '["mutalaa"]', '["MUT"]', FALSE),
+  ('C3', 'خزانة التقارير', 'Reports', '["report"]', '["RPT"]', FALSE),
+  ('C4', 'خزانة الملفات الشخصية', 'Personal & Sensitive', '[]', '[]', TRUE)
+ON CONFLICT (code) DO NOTHING;
+
+-- Record storage (SRS 2.4.5): a permanent GUID folder in its cabinet under the archiving year,
+-- and the organization codes the record had when it was archived.
+ALTER TABLE las_letters ADD COLUMN IF NOT EXISTS cabinet_id INTEGER;
+ALTER TABLE las_letters ADD COLUMN IF NOT EXISTS record_guid UUID;
+ALTER TABLE las_letters ADD COLUMN IF NOT EXISTS storage_year INTEGER;
+ALTER TABLE las_letters ADD COLUMN IF NOT EXISTS dir_code TEXT;
+ALTER TABLE las_letters ADD COLUMN IF NOT EXISTS dept_code TEXT;
+ALTER TABLE las_letters ADD COLUMN IF NOT EXISTS div_code TEXT;
+CREATE UNIQUE INDEX IF NOT EXISTS idx_las_letters_guid ON las_letters(record_guid);
+CREATE INDEX IF NOT EXISTS idx_las_letters_cabinet ON las_letters(cabinet_id);
+-- Stored file names: original or att01..att99, each with its own versions (original_v1, original_v2 ...).
+-- "version" stays the report version a file belongs to.
+ALTER TABLE las_attachments ADD COLUMN IF NOT EXISTS slot TEXT;
+ALTER TABLE las_attachments ADD COLUMN IF NOT EXISTS file_version INTEGER;
+CREATE UNIQUE INDEX IF NOT EXISTS idx_las_att_slot ON las_attachments(letter_id, slot, file_version) WHERE slot IS NOT NULL;
 `;
 
 export async function initLasTables(): Promise<void> {

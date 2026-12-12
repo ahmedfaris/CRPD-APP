@@ -3,10 +3,11 @@
 import { Router } from 'express';
 import {
   Ctx, ROLES, HEAD_ROLES, audit, getSettings, DEFAULT_SETTINGS, baghdadToday, descendants, ancestors, registryUnits, memberUnits,
-  headUnits, exactHeadUnits, viewUnits, canView, accessPrefilter, ensureUnitFolders, verifyAuditChain, lastChainCheck,
+  headUnits, exactHeadUnits, viewUnits, canView, accessPrefilter, verifyAuditChain, lastChainCheck,
 } from './core.ts';
 import { q, q1 } from './db.ts';
-import { h, bad, forbidden, notFound, str, day, int, oneOf, paramId, camel, LETTER_SELECT } from './http.ts';
+import { h, bad, forbidden, notFound, str, day, int, oneOf, paramId, camel, LETTER_SELECT, loadLetter } from './http.ts';
+import { listCabinets, invalidateCabinets, CABINET_CODE, moveToCabinet, verifyStorage, lastStorageCheck, STORAGE_ROOT } from './storage.ts';
 
 const router = Router();
 const adminOnly = (ctx: Ctx) => { if (!ctx.isSysAdmin) throw forbidden('Only a system administrator can change this.'); };
@@ -52,11 +53,103 @@ router.put('/units/:id', h(async (ctx, req, res) => {
   res.json({ success: true });
 }));
 
-router.post('/folders/sync', h(async (ctx, _req, res) => {
+// ---- cabinets (2.4.1): the administrator adds and changes cabinets without programming ------
+const ARCHIVE_TYPES = ['letter', 'mutalaa', 'report'];
+function cabinetBody(b: any, creating: boolean) {
+  const out: Record<string, any> = {};
+  if (creating || b.nameAr !== undefined) out.name_ar = str(b.nameAr, 'Arabic name', 120, true);
+  if (creating || b.nameEn !== undefined) out.name_en = str(b.nameEn, 'English name', 120, true);
+  if (b.archiveTypes !== undefined) {
+    if (!Array.isArray(b.archiveTypes) || b.archiveTypes.some((t: any) => !ARCHIVE_TYPES.includes(t))) throw bad('Record types must be letter, mutalaa or report.');
+    out.archive_types = JSON.stringify([...new Set(b.archiveTypes)]);
+  }
+  if (b.prefixes !== undefined) {
+    if (!Array.isArray(b.prefixes) || b.prefixes.length > 20 || b.prefixes.some((t: any) => typeof t !== 'string' || !/^[A-Z][A-Z0-9]{0,9}$/.test(t))) throw bad('Number prefixes are short capital codes such as IN or OUT.');
+    out.prefixes = JSON.stringify([...new Set(b.prefixes)]);
+  }
+  if (b.strict !== undefined) out.strict = !!b.strict;
+  if (!creating && b.active !== undefined) out.active = !!b.active;
+  return out;
+}
+/** Every record type must keep at least one active cabinet to be filed in. */
+async function checkCoverage() {
+  const cabs = (await listCabinets()).filter(c => c.active);
+  const missing = ARCHIVE_TYPES.filter(t => !cabs.some(c => c.archiveTypes.includes(t)));
+  if (missing.length) throw bad(`Records of type ${missing.join(', ')} would have no active cabinet.`);
+}
+
+router.get('/cabinets', h(async (ctx, _req, res) => {
+  const counts = await q<any>('SELECT cabinet_id, count(*)::int AS n FROM las_letters WHERE cabinet_id IS NOT NULL GROUP BY cabinet_id');
+  const n = new Map(counts.map(c => [c.cabinet_id, c.n]));
+  invalidateCabinets();
+  res.json({ success: true, data: (await listCabinets()).map(c => ({ ...c, records: ctx.isSysAdmin ? n.get(c.id) || 0 : undefined })) });
+}));
+
+router.post('/cabinets', h(async (ctx, req, res) => {
   adminOnly(ctx);
-  const made = await ensureUnitFolders(ctx);
-  await audit(ctx, 'SyncFolders', 'Folder', null, null, { created: made });
-  res.json({ success: true, data: { created: made } });
+  const code = String(req.body?.code || '').trim().toUpperCase();
+  if (!CABINET_CODE.test(code) || code === 'DRAFTS') throw bad('A cabinet code is a capital letter followed by up to 9 letters or digits, such as C5.');
+  if (await q1('SELECT 1 FROM las_cabinets WHERE code = $1', [code])) throw bad(`Cabinet ${code} already exists.`);
+  const v = cabinetBody(req.body || {}, true);
+  const row = await q1<any>(
+    `INSERT INTO las_cabinets (code, name_ar, name_en, archive_types, prefixes, strict) VALUES ($1,$2,$3,$4::jsonb,$5::jsonb,$6) RETURNING id`,
+    [code, v.name_ar, v.name_en, v.archive_types || '[]', v.prefixes || '[]', !!v.strict]);
+  invalidateCabinets();
+  await audit(ctx, 'ChangeSetting', 'Cabinet', row.id, null, { created: code, archiveTypes: JSON.parse(v.archive_types || '[]'), strict: !!v.strict });
+  res.status(201).json({ success: true, data: { id: row.id } });
+}));
+
+router.put('/cabinets/:id', h(async (ctx, req, res) => {
+  adminOnly(ctx);
+  const id = paramId(req.params.id);
+  invalidateCabinets();
+  const before = (await listCabinets()).find(c => c.id === id);
+  if (!before) throw notFound('Cabinet');
+  if (req.body?.code !== undefined && String(req.body.code).toUpperCase() !== before.code) throw bad('A cabinet code is its storage folder name and cannot change.');
+  const v = cabinetBody(req.body || {}, false);
+  const keys = Object.keys(v);
+  if (keys.length === 0) throw bad('Nothing to change.');
+  const jsonCols = ['archive_types', 'prefixes'];
+  await q(`UPDATE las_cabinets SET ${keys.map((k, i) => `${k} = $${i + 1}${jsonCols.includes(k) ? '::jsonb' : ''}`).join(', ')}, updated_at = now() WHERE id = $${keys.length + 1}`,
+    [...keys.map(k => v[k]), id]);
+  invalidateCabinets();
+  try { await checkCoverage(); } catch (e) {
+    await q('UPDATE las_cabinets SET archive_types = $1::jsonb, active = $2 WHERE id = $3', [JSON.stringify(before.archiveTypes), before.active, id]);
+    invalidateCabinets();
+    throw e;
+  }
+  await audit(ctx, 'ChangeSetting', 'Cabinet', id, null, { cabinet: before.code, changes: Object.fromEntries(keys.map(k => [k, jsonCols.includes(k) ? JSON.parse(v[k]) : v[k]])) });
+  res.json({ success: true });
+}));
+
+/** Move a record to another cabinet: administrator only, with a reason, always logged (2.4.1). */
+router.post('/letters/:id/cabinet', h(async (ctx, req, res) => {
+  adminOnly(ctx);
+  const l = await loadLetter(ctx, paramId(req.params.id));
+  const cabinetId = int(req.body?.cabinetId, 'Cabinet', true)!;
+  const reason = str(req.body?.reason, 'Reason', 500, true)!;
+  if (!l.archived_at || !l.cabinet_id) throw bad('Only archived records are filed in a cabinet. A draft moves to its cabinet when it is approved.');
+  if (l.cabinet_id === cabinetId) throw bad('The record is already in that cabinet.');
+  invalidateCabinets();
+  const target = (await listCabinets()).find(c => c.id === cabinetId && c.active);
+  if (!target) throw bad('Choose an active cabinet.');
+  const moved = await moveToCabinet(l.id, cabinetId);
+  await audit(ctx, 'MoveCabinet', 'Letter', l.id, l.number, { from: moved.from, to: moved.to, reason }, { failClosed: true });
+  res.json({ success: true, data: moved });
+}));
+
+// ---- storage integrity (FN-4) ------------------------------------------------------------
+router.get('/storage/status', h(async (ctx, _req, res) => {
+  adminOnly(ctx);
+  const files = await q1<any>('SELECT count(*)::int AS n, coalesce(sum(size), 0)::bigint AS bytes FROM las_attachments');
+  res.json({ success: true, data: { root: STORAGE_ROOT, files: files?.n || 0, bytes: Number(files?.bytes || 0), lastCheck: await lastStorageCheck() } });
+}));
+
+router.post('/storage/verify', h(async (ctx, _req, res) => {
+  adminOnly(ctx);
+  const result = await verifyStorage();
+  await audit(ctx, 'VerifyStorage', 'Storage', null, null, { ok: result.ok, files: result.files, missing: result.missing, mismatched: result.mismatched });
+  res.json({ success: true, data: result });
 }));
 
 router.get('/users', h(async (_ctx, _req, res) => {

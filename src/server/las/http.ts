@@ -113,8 +113,9 @@ export function camel(row: any): any {
 // ---- letters ---------------------------------------------------------------------------
 /** Dates are returned as plain YYYY-MM-DD text so time zones never shift them. */
 export const LETTER_SELECT = `SELECT l.*, l.letter_date::text AS letter_date, l.received_or_sent_date::text AS received_or_sent_date,
-  l.external_ref_date::text AS external_ref_date, l.due_date::text AS due_date, l.retention_until::text AS retention_until, ${ACCESS_COLS}
-  FROM las_letters l`;
+  l.external_ref_date::text AS external_ref_date, l.due_date::text AS due_date, l.retention_until::text AS retention_until,
+  cab.code AS cabinet_code, cab.name_ar AS cabinet_name_ar, cab.name_en AS cabinet_name_en, ${ACCESS_COLS}
+  FROM las_letters l LEFT JOIN las_cabinets cab ON cab.id = l.cabinet_id`;
 
 export async function loadLetter(ctx: Ctx, id: number): Promise<any> {
   const l = await q1<any>(`${LETTER_SELECT} WHERE l.id = $1`, [id]);
@@ -125,4 +126,5 @@ export async function loadLetter(ctx: Ctx, id: number): Promise<any> {
 export const READ_ONLY_STATUSES = ['Closed', 'Archived', 'Cancelled', 'Rejected'];
 export const URGENCIES = ['Normal', 'Urgent', 'Very urgent'] as const;
 export const CONFIDENTIALITIES = ['Normal', 'Confidential', 'Sensitive'] as const;
-export const isConfidential = (l: any) => l.confidentiality !== 'Normal';
+/** Confidential, Sensitive, or filed in a restricted cabinet (C4): views are logged and refused if they cannot be. */
+export const isConfidential = (l: any) => l.confidentiality !== 'Normal' || !!l.cabinet_strict;

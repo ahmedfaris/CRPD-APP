@@ -59,10 +59,15 @@ services:
       JWT_SECRET: ${JWT_SECRET:-production-local-jwt-secret-replace-in-env-2026}
       DATABASE_SSL: "false"
       CAPTURE_CONCURRENCY: ${CAPTURE_CONCURRENCY:-1} # batches processed at the same time
+      # Key that encrypts record.json of restricted (C4) and confidential records: 64 hex characters,
+      # e.g. from `openssl rand -hex 32`. Leave empty to have one generated in the las_keys volume.
+      # Back it up separately from the archive: without it those record.json files cannot be read.
+      LAS_STORAGE_KEY: ${LAS_STORAGE_KEY:-}
     volumes:
       # Letters archive files (keep on RAID / backed-up storage) and the capture work area
       - archive_files:/data/archive
       - capture_work:/data/capture
+      - las_keys:/data/keys
       # Hot folders: share these host folders with the MFPs / scanner PCs (SMB) and add each one in
       # Archive > Administration > Capture with its container path, e.g. /hotfolders/registry-d1.
       - ${HOTFOLDERS_DIR:-./hotfolders}:/hotfolders
@@ -89,6 +94,8 @@ volumes:
   archive_files:
     driver: local
   capture_work:
+    driver: local
+  las_keys:
     driver: local
   tickets_archive:
     driver: local

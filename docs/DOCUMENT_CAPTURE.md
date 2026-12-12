@@ -87,7 +87,9 @@ are processed once the tools are installed. *Capture settings* shows what is mis
 | `PIKEPDF_PYTHON` | OCRmyPDF's Python | Python used to read the PDF/A claim back |
 | `VERAPDF_BIN` | — | Optional independent PDF/A validation |
 | `CAPTURE_ROOT` | `./capture` | Work area for batches waiting to be indexed |
-| `LAS_ARCHIVE_ROOT` | `./letters archive` | Archive file storage |
+| `LAS_ARCHIVE_ROOT` | `./letters archive` | Archive file storage (cabinets, see *Archive storage* below) |
+| `LAS_STORAGE_KEY` | — | 64 hex characters: key that encrypts `record.json` of C4 and confidential records |
+| `LAS_KEY_FILE` | `./data/las-storage.key` | Where the key is generated and kept when `LAS_STORAGE_KEY` is not set |
 | `CAPTURE_CONCURRENCY` | `1` | Batches processed at the same time |
 
 Hot folders, OCR languages, parallel OCR jobs, polling interval and despeckling of the stored image

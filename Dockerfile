@@ -23,6 +23,7 @@ ENV NODE_ENV=production \
     PORT=3000 \
     OCRMYPDF_BIN=/opt/ocrmypdf/bin/ocrmypdf \
     LAS_ARCHIVE_ROOT=/data/archive \
+    LAS_KEY_FILE=/data/keys/las-storage.key \
     CAPTURE_ROOT=/data/capture
 
 # OCR / PDF tools from Debian; OCRmyPDF itself in its own Python environment (same versions as tested).
@@ -51,11 +52,11 @@ COPY --from=builder /app/init-db.sql ./init-db.sql
 
 # Archive files, capture work area, hot folders, ticket attachments, request documents, asset files
 # and logs live on volumes, owned by the unprivileged user (created here so new volumes get that owner).
-RUN mkdir -p /data/archive /data/capture /hotfolders /app/logs \
+RUN mkdir -p /data/archive /data/capture /data/keys /hotfolders /app/logs \
       "/app/tickets archive" "/app/ticket requests" "/app/asset archive" \
  && chown -R node:node /data /hotfolders /app/logs "/app/tickets archive" "/app/ticket requests" "/app/asset archive"
 USER node
-VOLUME ["/data/archive", "/data/capture"]
+VOLUME ["/data/archive", "/data/capture", "/data/keys"]
 EXPOSE 3000
 
 HEALTHCHECK --interval=30s --timeout=5s --start-period=20s --retries=3 \

@@ -2,7 +2,7 @@
 // drafts with an approval chain, internal delivery, referrals, mutala'at and reports.
 import { Router } from 'express';
 import {
-  Ctx, audit, issueNumber, saveAttachment, relocateLetterFiles, readAttachment, recordFolder, baghdadToday,
+  Ctx, audit, issueNumber, saveAttachment, readAttachment, baghdadToday,
   ancestors, descendants, registryUnits, memberUnits, headUnits, exactHeadUnits, viewUnits, actingFor, canView,
   usersWithRoleAt, notify, accessPrefilter, HEAD_ROLES,
 } from './core.ts';
@@ -12,6 +12,8 @@ import {
   LETTER_SELECT, loadLetter, READ_ONLY_STATUSES, URGENCIES, CONFIDENTIALITIES, isConfidential, tagList, tagKey,
 } from './http.ts';
 import { fileCapturedDoc } from './capture/routes.ts';
+import { syncRecord, displayName, contentDisposition } from './storage.ts';
+import { zipFiles } from './zip.ts';
 
 const router = Router();
 
@@ -115,7 +117,6 @@ router.post('/letters/incoming', h(async (ctx, req, res) => {
   await stampArchived(ctx, row.id, onBehalf, 'upload');
   const number = await issueNumber(ctx, row.id, 'IN', unit.id, !!b.headOffice);
   let letter = await q1<any>(`${LETTER_SELECT} WHERE l.id = $1`, [row.id]);
-  await q('UPDATE las_letters SET folder_path = $1 WHERE id = $2', [recordFolder(ctx, letter), row.id]);
   try {
     await audit(ctx, 'Archive', 'IncomingExternalLetter', row.id, number, { unitCode: unit.code, contactId, externalRefNo, confidentiality, urgency: letter.urgency }, { onBehalfOf: onBehalf, unitCode: unit.code, ...failClosed(letter) });
   } catch (e) {
@@ -202,7 +203,7 @@ async function finalizeOutgoing(ctx: Ctx, draft: any, onBehalf: string | null) {
   const defaults = await categoryDefaults(draft.category_id, today);
   await q(`UPDATE las_letters SET status = 'Registered', letter_date = $1, received_or_sent_date = $1, retention_until = $2 WHERE id = $3`, [today, defaults.retention, draft.id]);
   const letter = await q1<any>(`${LETTER_SELECT} WHERE l.id = $1`, [draft.id]);
-  await relocateLetterFiles(ctx, draft, letter);
+  await syncRecord(letter.id); // FN-6: the draft's folder moves to its cabinet; its GUID stays
   await audit(ctx, 'IssueNumber', 'OutgoingLetter', letter.id, number, { unitCode: letter.unit_code, scope: letter.scope }, { onBehalfOf: onBehalf, unitCode: letter.unit_code, ...failClosed(letter) });
 
   // FR-2.5: issuing a reply closes the incoming letter's follow-up
@@ -229,7 +230,6 @@ async function finalizeOutgoing(ctx: Ctx, draft: any, onBehalf: string | null) {
           t.cc ? null : defaults.due, letter.id, letter.reference_text, JSON.stringify(letter.named_user_uids || []), letter.case_id, ctx.uid, ctx.name, ctx.ip]);
       const inNumber = await issueNumber(ctx, copy.id, 'IN', ru.id, false);
       const inLetter = await q1<any>(`${LETTER_SELECT} WHERE l.id = $1`, [copy.id]);
-      await q('UPDATE las_letters SET folder_path = $1 WHERE id = $2', [recordFolder(ctx, inLetter), copy.id]);
       await q('INSERT INTO las_internal_deliveries (out_letter_id, in_letter_id, receiving_unit_id, is_cc) VALUES ($1,$2,$3,$4)', [letter.id, copy.id, ru.id, t.cc]);
       await q('INSERT INTO las_links (letter_id, related_letter_id, relation, created_by) VALUES ($1,$2,$3,$4)', [copy.id, letter.id, 'internal_copy_of', ctx.uid]);
       await audit(ctx, 'SendInternal', 'IncomingInternalLetter', copy.id, inNumber, { outNumber: number, receivingUnit: ru.code, cc: t.cc }, { unitCode: ru.code, ...failClosed(letter) });
@@ -508,7 +508,9 @@ router.get('/attachments/:id/download', h(async (ctx, req, res) => {
   const buf = readAttachment(a);
   res.setHeader('Content-Type', a.mime);
   res.setHeader('X-Content-Type-Options', 'nosniff');
-  res.setHeader('Content-Disposition', `${a.mime === 'application/pdf' || a.mime.startsWith('image/') ? 'inline' : 'attachment'}; filename="${a.file_name}"`);
+  // FN-9..11: the user gets the display name built from the index fields, never the stored name.
+  const inline = (a.mime === 'application/pdf' || a.mime.startsWith('image/')) && req.query.download !== '1';
+  res.setHeader('Content-Disposition', contentDisposition(inline ? 'inline' : 'attachment', displayName(via, a)));
   res.send(buf);
 }));
 
@@ -521,13 +523,13 @@ router.post('/letters/:id/print', h(async (ctx, req, res) => {
 
 // AR-10: the OCR text of a scan, as an accessible text view for screen-reader users
 router.get('/attachments/:id/text', h(async (ctx, req, res) => {
-  const a = await q1<any>('SELECT id, letter_id, file_name, ocr_text, ocr_status FROM las_attachments WHERE id = $1 AND deleted_at IS NULL', [paramId(req.params.id)]);
+  const a = await q1<any>('SELECT id, letter_id, file_name, storage_path, slot, file_version, ocr_text, ocr_status FROM las_attachments WHERE id = $1 AND deleted_at IS NULL', [paramId(req.params.id)]);
   if (!a) throw notFound('Attachment');
   const viaId = req.query.letter ? paramId(req.query.letter) : a.letter_id;
   const via = await loadLetter(ctx, viaId);
   if (via.id !== a.letter_id && via.source_letter_id !== a.letter_id) throw forbidden('This file does not belong to that record.');
   if (isConfidential(via)) await audit(ctx, 'ViewText', 'Letter', via.id, via.number, { attachmentId: a.id }, { failClosed: true });
-  res.json({ success: true, data: { fileName: a.file_name, status: a.ocr_status, text: a.ocr_text || '' } });
+  res.json({ success: true, data: { fileName: displayName(via, a), status: a.ocr_status, text: a.ocr_text || '' } });
 }));
 
 router.post('/letters/:id/links', h(async (ctx, req, res) => {
@@ -669,9 +671,8 @@ router.post('/mutalaa/:id/submit', h(async (ctx, req, res) => {
   if (!number) {
     await stampArchived(ctx, l.id, null, 'upload');
     number = await issueNumber(ctx, l.id, 'MUT', l.unit_id, false);
-    const after = await q1<any>(`${LETTER_SELECT} WHERE l.id = $1`, [l.id]);
-    await relocateLetterFiles(ctx, l, after);
     await q('UPDATE las_letters SET letter_date = $1 WHERE id = $2', [baghdadToday(), l.id]);
+    await syncRecord(l.id); // FN-6: the draft's folder moves to its cabinet; its GUID stays
   }
   await q(`UPDATE las_letters SET status = 'Awaiting approval' WHERE id = $1`, [l.id]);
   await q('UPDATE las_mutalaa_details SET current_level_unit_id = $1, decision = NULL WHERE letter_id = $2', [start, l.id]);
@@ -751,7 +752,6 @@ router.post('/reports', h(async (ctx, req, res) => {
   await stampArchived(ctx, row.id, null, 'upload');
   const number = await issueNumber(ctx, row.id, 'RPT', unit.id, false);
   const letter = await q1<any>(`${LETTER_SELECT} WHERE l.id = $1`, [row.id]);
-  await q('UPDATE las_letters SET folder_path = $1 WHERE id = $2', [recordFolder(ctx, letter, kind), row.id]);
   await audit(ctx, 'Archive', 'Report', row.id, number, { unitCode: unit.code, kind, version: 1 }, { unitCode: unit.code, ...failClosed(letter) });
   await saveFiles(ctx, letter, b.files, kind, 1);
   res.status(201).json({ success: true, data: camel(letter) });
@@ -798,7 +798,7 @@ router.get('/letters/:id', h(async (ctx, req, res) => {
   if (isConfidential(l)) await audit(ctx, 'View', 'Letter', l.id, l.number, { confidentiality: l.confidentiality }, { failClosed: true });
   const filesOf = l.source_letter_id || l.id;
   const [attachments, referrals, approvals, links, deliveries, contact, category, mut, opinions, rep, versions, kase] = await Promise.all([
-    q<any>(`SELECT id, letter_id, file_name, original_name, mime, size, sha256, is_original_scan, kind, version, uploaded_by, uploaded_at,
+    q<any>(`SELECT id, letter_id, file_name, storage_path, slot, file_version, original_name, mime, size, sha256, is_original_scan, kind, version, uploaded_by, uploaded_at,
               ocr_status, pdfa_conformance, source_attachment_id, (ocr_text IS NOT NULL AND ocr_text <> '') AS has_ocr
               FROM las_attachments WHERE letter_id = $1 AND deleted_at IS NULL ORDER BY id`, [filesOf]),
     q<any>('SELECT r.*, r.due_date::text AS due_date FROM las_referrals r WHERE letter_id = $1 ORDER BY id', [l.id]),
@@ -844,7 +844,11 @@ router.get('/letters/:id', h(async (ctx, req, res) => {
   res.json({
     success: true,
     data: {
-      ...camel(l), attachments: attachments.map(camel),
+      ...camel(l), folderPath: ctx.isSysAdmin ? l.folder_path : undefined, recordGuid: ctx.isSysAdmin ? l.record_guid : undefined,
+      attachments: attachments.map(({ storage_path, file_name, ...a }) => ({
+        ...camel(a), fileName: displayName(l, { ...a, storage_path }),
+        storedName: ctx.isSysAdmin ? file_name : undefined, // technical name, for the administrator only (FN-3)
+      })),
       referrals: referrals.map(r => ({
         ...camel(r),
         canAct: ['Pending', 'Accepted'].includes(r.status) && (r.to_uid === ctx.uid || (r.to_unit_id && mine.has(r.to_unit_id))),
@@ -856,6 +860,52 @@ router.get('/letters/:id', h(async (ctx, req, res) => {
       report: camel(rep), reportVersions: versions.map(camel), case: camel(kase), history: history?.map(camel) ?? null, permissions,
     },
   });
+}));
+
+/**
+ * FN-12: several records exported together — one ZIP with each record's current files under
+ * their display names, and an index sheet (CSV, opens in Excel) listing every file and its
+ * index fields. Every record is permission-checked and every export is audited.
+ */
+router.post('/letters/export', h(async (ctx, req, res) => {
+  const ids = idList(req.body?.ids, 'Records', 200);
+  if (ids.length === 0) throw bad('Choose at least one record.');
+  if (ids.length > 200) throw bad('Export at most 200 records at a time.');
+  const csvCell = (v: any) => { const t = String(v ?? ''); return /[",\n\r]/.test(t) || /^[=+\-@]/.test(t) ? `"${(/^[=+\-@]/.test(t) ? "'" : '') + t.replace(/"/g, '""')}"` : t; };
+  const header = ['File', 'Record number', 'Type', 'Cabinet', 'Unit', 'Directorate', 'Department', 'Division', 'Record date', 'Subject',
+    'External party', 'External reference', 'Confidentiality', 'Status', 'Archived at', 'Archived by', 'File version', 'Size (bytes)', 'SHA-256'];
+  const lines = [header.map(csvCell).join(',')];
+  const files: Array<{ name: string; data: Buffer }> = [];
+  let total = 0;
+  for (const id of ids) {
+    const l = await loadLetter(ctx, id); // refuses the whole export if any record is not visible
+    await audit(ctx, 'Export', 'Letter', l.id, l.number, { format: 'zip', records: ids.length }, failClosed(l));
+    const protectedRecord = isConfidential(l);
+    const contact = l.contact_id ? await q1<any>('SELECT name FROM las_contacts WHERE id = $1', [l.contact_id]) : null;
+    // The newest version of each file (a converted PDF/A is the newest version of its scan).
+    const atts = await q<any>(
+      `SELECT DISTINCT ON (coalesce(slot, id::text)) * FROM las_attachments
+        WHERE letter_id = $1 AND deleted_at IS NULL ORDER BY coalesce(slot, id::text), file_version DESC NULLS LAST, id DESC`, [l.source_letter_id || l.id]);
+    const type = l.archive_type === 'letter' ? `${l.direction || ''}${l.scope ? ' ' + l.scope : ''}`.trim() : l.archive_type;
+    const row = (file: string, a: any) => [file, l.number || `DRAFT-${l.id}`, type, l.cabinet_code || 'drafts', l.unit_code, l.dir_code, l.dept_code, l.div_code,
+      l.letter_date || l.received_or_sent_date || '', protectedRecord ? '' : l.subject, protectedRecord ? '' : contact?.name, l.external_ref_no,
+      l.confidentiality, l.status, l.archived_at ? new Date(l.archived_at).toISOString() : '', l.archived_by_name, a?.file_version ?? '', a?.size ?? '', a?.sha256 ?? ''];
+    if (atts.length === 0) lines.push(row('', null).map(csvCell).join(','));
+    for (const a of atts) {
+      total += a.size;
+      if (total > 300 * 1024 * 1024) throw bad('The export is larger than 300 MB. Choose fewer records.');
+      const name = displayName(l, a);
+      files.push({ name, data: readAttachment(a) });
+      lines.push(row(name, a).map(csvCell).join(','));
+    }
+  }
+  files.push({ name: 'index.csv', data: Buffer.from('﻿' + lines.join('\r\n') + '\r\n', 'utf8') });
+  const zip = zipFiles(files);
+  const stamp = baghdadToday();
+  res.setHeader('Content-Type', 'application/zip');
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('Content-Disposition', contentDisposition('attachment', `LAS-export_${stamp}.zip`));
+  res.send(zip);
 }));
 
 router.get('/letters', h(async (ctx, req, res) => {
@@ -881,6 +931,8 @@ router.get('/letters', h(async (ctx, req, res) => {
   if (p.reportKind) add('l.id IN (SELECT letter_id FROM las_report_details WHERE report_kind = ?)', oneOf(p.reportKind, 'Report kind', REPORT_KINDS));
   if (p.overdue === '1') { params.push(baghdadToday()); where.push(`l.due_date < $${params.length}::date AND l.status IN ('Registered','Referred','In progress')`); }
   if (p.number) add('l.number = ?', str(p.number, 'Number', 80));
+  if (p.cabinet) add('cab.code = ?', str(p.cabinet, 'Cabinet', 10));
+  if (p.year) add('coalesce(l.storage_year, EXTRACT(YEAR FROM l.created_at)::int) = ?', int(p.year, 'Year'));
   // Exact tag (Arabic spelling variants and letter case ignored).
   if (p.tag) add(`EXISTS (SELECT 1 FROM jsonb_array_elements_text(l.tags) t WHERE las_norm(lower(t)) = las_norm(lower(?)))`, str(p.tag, 'Tag', 40)!.replace(/^#/, '').trim());
   // A scanned record label (QR "LAS1|REC|<number>") searches for that number.
@@ -911,7 +963,8 @@ router.get('/letters', h(async (ctx, req, res) => {
       subject: l.subject, categoryId: l.category_id, urgency: l.urgency, confidentiality: l.confidentiality, status: l.status, letterDate: l.letter_date,
       receivedOrSentDate: l.received_or_sent_date, externalRefNo: l.external_ref_no, contactId: l.contact_id, contactName: contacts.get(l.contact_id) || null,
       dueDate: l.due_date, archivedAt: l.archived_at, archivedByName: l.archived_by_name, createdByName: l.created_by_name, createdAt: l.created_at,
-      folderPath: l.folder_path, caseId: l.case_id, tags: l.tags || [], toUnitIds: l.to_unit_ids, sourceLetterId: l.source_letter_id,
+      cabinetCode: l.cabinet_code, cabinetNameAr: l.cabinet_name_ar, cabinetNameEn: l.cabinet_name_en, archiveYear: l.storage_year,
+      dirCode: l.dir_code, deptCode: l.dept_code, divCode: l.div_code, caseId: l.case_id, tags: l.tags || [], toUnitIds: l.to_unit_ids, sourceLetterId: l.source_letter_id,
       overdue: !!l.due_date && l.due_date < baghdadToday() && OPEN_FOLLOWUP.includes(l.status),
     })),
   });

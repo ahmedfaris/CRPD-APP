@@ -35,7 +35,7 @@ function CommonFields({ v, set, showUrgency = true }: { v: any; set: (patch: any
         )}
         <Field label={tr('درجة السرية', 'Confidentiality')}
           hint={v.confidentiality === 'Confidential' ? tr('يراه رؤساء الوحدة والأشخاص المسمّون فقط.', 'Visible to unit heads and named people only.')
-            : v.confidentiality === 'Sensitive' ? tr('يراه الأشخاص المسمّون فقط، ويُسجَّل كل اطلاع.', 'Visible to named people only; every view is logged.') : undefined}>
+            : v.confidentiality === 'Sensitive' ? tr('يراه الأشخاص المسمّون فقط، ويُحفظ في خزانة الملفات الشخصية (C4)، ويُسجَّل كل اطلاع.', 'Visible to named people only; kept in the Personal & Sensitive cabinet (C4); every view is logged.') : undefined}>
           {(p) => <select {...p} value={v.confidentiality} onChange={e => set({ confidentiality: e.target.value })} className={inputCls}>{Object.entries(CONF).map(([k, l]) => <option key={k} value={k}>{pick(l, ar)}</option>)}</select>}
         </Field>
       </div>

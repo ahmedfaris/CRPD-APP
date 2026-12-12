@@ -7,6 +7,7 @@ import {
   typeLabel, pick, URGENCY, CONF, INSTRUCTION, REFERRAL_STATUS, DECISION, MUT_DECISION, REPORT_KIND, REPORT_STATUS, DISPATCH, printHtml, escapeHtml,
 } from './ui';
 import { OutgoingForm } from './Forms';
+import { MoveCabinetButton, cabinetLabel } from './Cabinets';
 
 type Dialog = null | { kind: string; payload?: any };
 
@@ -146,7 +147,10 @@ export function LetterDetail({ id, onClose, onChanged }: { key?: React.Key; id: 
               {row(tr('القضية', 'Case'), l.case?.title)}
               {row(tr('مكان الأصل الورقي', 'Paper original'), loc)}
               {row(tr('يُحفظ حتى', 'Keep until'), fmtDate(l.retentionUntil))}
-              {row(tr('مجلد الأرشيف', 'Archive folder'), l.folderPath && <span className="font-mono text-xs break-all">{l.folderPath}</span>)}
+              {row(tr('الخزانة', 'Cabinet'), l.cabinetCode
+                ? <>{cabinetLabel({ code: l.cabinetCode, nameAr: l.cabinetNameAr, nameEn: l.cabinetNameEn }, ar)}{l.storageYear ? ` — ${l.storageYear}` : ''}{me.isSysAdmin && <MoveCabinetButton letter={l} onMoved={() => { load(); onChanged(); }} />}</>
+                : tr('مسودة (تنتقل إلى خزانتها عند الاعتماد)', 'Draft (moves to its cabinet when approved)'))}
+              {me.isSysAdmin && row(tr('موقع الحفظ (للمسؤول)', 'Storage location (administrator)'), l.folderPath && <span className="font-mono text-xs break-all" dir="ltr">{l.folderPath}</span>)}
             </dl>
             {l.body && <Section title={tr('نص الكتاب', 'Text')}><p className="whitespace-pre-wrap text-base leading-8">{l.body}</p></Section>}
             {l.mutalaa && (
