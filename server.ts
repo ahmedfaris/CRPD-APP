@@ -44,9 +44,15 @@ async function startServer() {
     await TicketRequestFileService.init();
     await TicketArchiveService.init();
     await NotificationService.seedInitialNotificationsIfEmpty();
-    await initLas();
   } catch (err) {
     console.warn('Database initialization / seed notice:', err);
+  }
+  // The letters archive starts on its own, so a problem above never leaves it on old tables or
+  // folders (it creates its tables and moves old records to cabinets).
+  try {
+    await initLas();
+  } catch (err) {
+    console.warn('Letters archive initialization notice:', err);
   }
 
   const app = express();

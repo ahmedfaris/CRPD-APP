@@ -7,7 +7,7 @@ import {
 } from './core.ts';
 import { q, q1 } from './db.ts';
 import { h, bad, forbidden, notFound, str, day, int, oneOf, paramId, camel, LETTER_SELECT, loadLetter } from './http.ts';
-import { listCabinets, invalidateCabinets, CABINET_CODE, moveToCabinet, verifyStorage, lastStorageCheck, STORAGE_ROOT } from './storage.ts';
+import { listCabinets, invalidateCabinets, CABINET_CODE, moveToCabinet, verifyStorage, lastStorageCheck, STORAGE_ROOT, migrateStorage, lastMigration } from './storage.ts';
 
 const router = Router();
 const adminOnly = (ctx: Ctx) => { if (!ctx.isSysAdmin) throw forbidden('Only a system administrator can change this.'); };
@@ -142,7 +142,15 @@ router.post('/letters/:id/cabinet', h(async (ctx, req, res) => {
 router.get('/storage/status', h(async (ctx, _req, res) => {
   adminOnly(ctx);
   const files = await q1<any>('SELECT count(*)::int AS n, coalesce(sum(size), 0)::bigint AS bytes FROM las_attachments');
-  res.json({ success: true, data: { root: STORAGE_ROOT, files: files?.n || 0, bytes: Number(files?.bytes || 0), lastCheck: await lastStorageCheck() } });
+  res.json({ success: true, data: { root: STORAGE_ROOT, files: files?.n || 0, bytes: Number(files?.bytes || 0), lastCheck: await lastStorageCheck(), migration: await lastMigration() } });
+}));
+
+/** Move records still in the old structured folders to their cabinets now (it also runs at every start). */
+router.post('/storage/migrate', h(async (ctx, _req, res) => {
+  adminOnly(ctx);
+  const result = await migrateStorage({ force: true });
+  await audit(ctx, 'MigrateStorage', 'Storage', null, null, { files: result?.files || 0, failed: result?.failed.length || 0, recovered: result?.recovered || 0 });
+  res.json({ success: true, data: { result, ...(await lastMigration()) } });
 }));
 
 router.post('/storage/verify', h(async (ctx, _req, res) => {

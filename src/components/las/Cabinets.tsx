@@ -1,6 +1,6 @@
 // Cabinets (SRS 2.4): administration, moving a record between cabinets, storage integrity check.
 import React, { useCallback, useEffect, useState } from 'react';
-import { Archive, ShieldCheck } from 'lucide-react';
+import { Archive, FolderInput, ShieldCheck } from 'lucide-react';
 import { useLas, las, Field, Btn, Notice, Section, Modal, inputCls } from './ui';
 
 export interface Cabinet { id: number; code: string; nameAr: string; nameEn: string; archiveTypes: string[]; prefixes: string[]; strict: boolean; active: boolean; records?: number }
@@ -27,6 +27,7 @@ export function CabinetsAdmin() {
   const [nc, setNc] = useState({ code: '', nameAr: '', nameEn: '', archiveTypes: [] as string[], prefixes: '', strict: false });
   const [status, setStatus] = useState<any>(null);
   const [checking, setChecking] = useState(false);
+  const [moving, setMoving] = useState(false);
   const loadStatus = useCallback(async () => { const r = await las('/storage/status'); if (r.ok) setStatus(r.data); }, []);
   useEffect(() => { loadStatus(); }, [loadStatus]);
   const done = async (r: any, okMsg: string) => {
@@ -35,6 +36,8 @@ export function CabinetsAdmin() {
   };
   const typeNames = (types: string[]) => types.map(t => { const x = TYPES.find(([k]) => k === t); return x ? (ar ? x[1][0] : x[1][1]) : t; }).join('، ') || tr('حسب السرية', 'by confidentiality');
   const check = status?.lastCheck;
+  const mig = status?.migration;
+  const migDone = mig && mig.pending === 0 && mig.oldFiles === 0;
 
   return (
     <>
@@ -79,6 +82,33 @@ export function CabinetsAdmin() {
           </fieldset>
           <Btn type="submit" variant="primary">{tr('إضافة خزانة', 'Add cabinet')}</Btn>
         </form>
+      </Section>
+
+      <Section title={tr('نقل السجلات القديمة إلى الخزائن', 'Moving old records to cabinets')} actions={
+        <Btn disabled={moving} data-testid="migrate-now" onClick={async () => {
+          setMoving(true); const r = await las('/storage/migrate', 'POST', {}); setMoving(false);
+          if (!r.ok) { setErr(r.error || ''); return; }
+          announce(r.data.pending === 0 ? tr('نُقلت جميع السجلات إلى الخزائن.', 'All records are in cabinets.') : tr('بقيت سجلات لم تُنقل، انظر الأسباب.', 'Some records were not moved; see the reasons.'));
+          loadStatus();
+        }}><FolderInput className="w-4 h-4" aria-hidden="true" />{moving ? tr('جارٍ النقل…', 'Moving…') : tr('نقل الآن', 'Move now')}</Btn>}>
+        <p className="text-sm text-slate-700 mb-2">{tr(
+          'السجلات المؤرشفة قبل التحديث كانت في مجلدات الوحدة/السنة/النوع. تُنقل تلقائياً إلى خزائنها عند كل تشغيل للخادم حتى لا يبقى منها شيء، مع التحقق من بصمة كل ملف قبل حذف القديم.',
+          'Records archived before the update were in unit/year/type folders. They are moved to their cabinets at every server start until none are left, and each file\'s checksum is verified before the old copy is removed.')}</p>
+        {mig && <dl className="text-sm grid grid-cols-1 sm:grid-cols-2 gap-1" data-testid="migration-status">
+          <div><dt className="inline font-semibold">{tr('الحالة: ', 'State: ')}</dt><dd className="inline">{migDone
+            ? <span className="text-emerald-800 font-semibold">{tr('كل السجلات في الخزائن', 'All records are in cabinets')}</span>
+            : <span className="text-amber-800 font-semibold">{tr(`${mig.pending} سجل لم يُنقل بعد`, `${mig.pending} records not moved yet`)}</span>}</dd></div>
+          <div><dt className="inline font-semibold">{tr('ملفات في المجلدات القديمة: ', 'Files in old folders: ')}</dt><dd className="inline">{mig.oldFiles}</dd></div>
+          <div><dt className="inline font-semibold">{tr('آخر نقل: ', 'Last run: ')}</dt><dd className="inline">{mig.result ? `${fmtTime(mig.result.at)} — ${tr(`${mig.result.files} ملف نُقل`, `${mig.result.files} files moved`)}${mig.result.recovered ? tr(`، ${mig.result.recovered} ملف استُرجع`, `, ${mig.result.recovered} recovered`) : ''}` : tr('لم يُجرَ بعد', 'not run yet')}</dd></div>
+          <div><dt className="inline font-semibold">{tr('مجلد الأرشيف: ', 'Archive folder: ')}</dt><dd className="inline font-mono" dir="ltr">{status.root}</dd></div>
+        </dl>}
+        {mig?.result?.failed?.length > 0 && <>
+          <p className="mt-2 text-sm font-semibold">{tr('سجلات لم تُنقل (يُعاد المحاولة عند التشغيل التالي):', 'Records not moved (retried at the next start):')}</p>
+          <ul className="text-sm list-disc ps-6">{mig.result.failed.slice(0, 30).map((f: any) => (
+            <li key={f.id}>{f.number || `#${f.id}`}: <span dir="ltr" className="font-mono break-all">{f.error}</span></li>))}</ul></>}
+        {mig?.result?.leftovers?.length > 0 && <p className="mt-2 text-sm">{tr(
+          `${mig.result.leftovers.length} ملف قديم نُسخ وتُحقق منه لكن تعذّر حذفه (قد يكون مفتوحاً). يمكن حذفه يدوياً.`,
+          `${mig.result.leftovers.length} old files were copied and verified but could not be deleted (maybe open). They can be deleted by hand.`)}</p>}
       </Section>
 
       <Section title={tr('سلامة الملفات المحفوظة', 'Stored file integrity')} actions={

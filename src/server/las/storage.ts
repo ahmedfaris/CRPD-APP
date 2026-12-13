@@ -387,59 +387,191 @@ export function moveToCabinet(letterId: number, cabinetId: number) {
 // ---------------------------------------------------------------------------------------
 const LAYOUT_KEY = 'storageLayout';
 const LAYOUT = 'cabinets-v1';
+const MIGRATION_KEY = 'storageMigration';
 
-export async function migrateStorage(): Promise<{ records: number; files: number; skipped: number } | null> {
+export interface MigrationResult {
+  at: string; records: number; files: number;
+  /** Records still (partly) in the old folders, with the reason; they are retried at the next start. */
+  failed: { id: number; number: string | null; error: string }[];
+  /** Old files that were copied and checked but could not be deleted (e.g. locked); safe to delete by hand. */
+  leftovers: string[];
+  /** Files found in old folders and put back in their records (left behind by an earlier version). */
+  recovered: number;
+  /** Files still in old folders after the move (not matched to any record). */
+  oldFilesLeft: number;
+}
+
+/** Records not yet in the cabinet layout: archived without a cabinet, a folder outside it, or files with old names. */
+export async function pendingMigration(): Promise<number> {
+  const rows = await q<any>(`
+    SELECT l.id, l.folder_path, l.archived_at, l.cabinet_id,
+           EXISTS (SELECT 1 FROM las_attachments a WHERE a.letter_id = l.id AND a.slot IS NULL) AS old_files
+      FROM las_letters l`);
+  return rows.filter(r => r.old_files || (r.archived_at && !r.cabinet_id) || (r.folder_path && !NEW_LAYOUT.test(r.folder_path))).length;
+}
+
+export async function lastMigration(): Promise<{ layout: string | null; result: MigrationResult | null; pending: number; oldFiles: number }> {
+  const [state, pending, oldFiles] = await Promise.all([migrationSettings(), pendingMigration(), oldLayoutFiles(10_000).then(f => f.length)]);
+  return { ...state, pending, oldFiles };
+}
+
+async function migrationSettings(): Promise<{ layout: string | null; result: MigrationResult | null }> {
+  const [layout, result] = await Promise.all([
+    q1<any>('SELECT value FROM las_settings WHERE key = $1', [LAYOUT_KEY]),
+    q1<any>('SELECT value FROM las_settings WHERE key = $1', [MIGRATION_KEY]),
+  ]);
+  return { layout: layout?.value ?? null, result: result?.value ?? null };
+}
+
+const saveSetting = (key: string, value: unknown) => q(
+  `INSERT INTO las_settings (key, value, updated_by, updated_at) VALUES ($1, $2::jsonb, 'system', now())
+   ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_by = 'system', updated_at = now()`, [key, JSON.stringify(value)]);
+
+/** Files still under STORAGE_ROOT outside the cabinet and draft folders (the old layout). */
+async function oldLayoutFiles(limit = Infinity): Promise<string[]> {
+  if (!fs.existsSync(STORAGE_ROOT)) return [];
+  const keep = new Set([DRAFTS_DIR, ...(await listCabinets()).map(c => c.code)]);
+  const out: string[] = [];
+  const walk = (dir: string) => {
+    for (const ent of fs.readdirSync(dir, { withFileTypes: true })) {
+      if (out.length >= limit) return;
+      const full = path.join(dir, ent.name);
+      if (ent.isDirectory()) walk(full); else out.push(full);
+    }
+  };
+  for (const ent of fs.readdirSync(STORAGE_ROOT, { withFileTypes: true })) {
+    if (ent.isDirectory() && !keep.has(ent.name)) walk(path.join(STORAGE_ROOT, ent.name));
+    if (out.length >= limit) break;
+  }
+  return out;
+}
+
+/**
+ * An earlier version renamed a file's row even when the file was not found, leaving the file in its
+ * old folder. Put such files back by their checksum. Returns how many were recovered.
+ */
+async function recoverRenamedFiles(): Promise<number> {
+  const rows = await q<any>('SELECT id, storage_path, sha256 FROM las_attachments WHERE slot IS NOT NULL AND sha256 IS NOT NULL');
+  const missing = rows.filter(r => { try { return !fs.existsSync(storedAbs(r.storage_path)); } catch { return false; } });
+  if (missing.length === 0) return 0;
+  // Several old files can have the same content; each is used once, and a copy already put back
+  // serves any further row with that checksum.
+  const bySha = new Map<string, string[]>();
+  for (const f of await oldLayoutFiles()) {
+    try { const h = sha256(fs.readFileSync(f)); bySha.set(h, [...(bySha.get(h) || []), f]); } catch { /* unreadable: left for the administrator */ }
+  }
+  const placed = new Map<string, string>();
+  let recovered = 0;
+  for (const r of missing) {
+    const from = bySha.get(r.sha256)?.shift() || placed.get(r.sha256);
+    if (!from) continue;
+    const to = storedAbs(r.storage_path);
+    fs.mkdirSync(path.dirname(to), { recursive: true });
+    fs.copyFileSync(from, to);
+    if (sha256(fs.readFileSync(to)) !== r.sha256) { fs.rmSync(to, { force: true }); continue; }
+    if (from !== placed.get(r.sha256)) {
+      try { fs.rmSync(from, { force: true }); } catch { /* the copy is in place; the old one can be deleted by hand */ }
+    }
+    placed.set(r.sha256, to);
+    recovered++;
+  }
+  if (recovered) logger.warning('Archive migration: {Count} files found in old folders and put back in their records', { LogType: 'Technical', Count: recovered });
+  return recovered;
+}
+
+let migrating: Promise<MigrationResult | null> | null = null;
+
+/**
+ * Move records from the old structured folders to cabinets. Runs at every start until nothing is
+ * left (and on request from the administrator). One record that fails does not stop the others;
+ * its files stay where they are and are retried next time.
+ */
+export function migrateStorage(opts: { force?: boolean } = {}): Promise<MigrationResult | null> {
+  if (!migrating) migrating = runMigration(opts).finally(() => { migrating = null; });
+  return migrating;
+}
+
+async function runMigration({ force = false }: { force?: boolean }): Promise<MigrationResult | null> {
   const done = await q1<any>('SELECT value FROM las_settings WHERE key = $1', [LAYOUT_KEY]);
-  if (done?.value === LAYOUT) return null;
-  const letters = await q<any>('SELECT id FROM las_letters ORDER BY id');
-  let files = 0; let skipped = 0;
+  // Records restored from an older backup after the move still need moving, so look before skipping.
+  if (!force && done?.value === LAYOUT && (await pendingMigration()) === 0 && (await oldLayoutFiles(1)).length === 0) return null;
+  const recovered = await recoverRenamedFiles();
+  const letters = await q<any>('SELECT id, number FROM las_letters ORDER BY id');
+  let files = 0;
+  const failed: MigrationResult['failed'] = [];
+  const leftovers: string[] = [];
   const oldDirs = new Set<string>();
-  for (const { id } of letters) {
-    await serial(id, async () => {
-      const folder = await syncRecordNow(id);
-      if (!folder) return;
-      const atts = await q<any>('SELECT * FROM las_attachments WHERE letter_id = $1 AND slot IS NULL ORDER BY id', [id]);
-      const slotOf = new Map<number, string>();
-      for (const a of atts) {
-        let slot: string;
-        if (a.kind === 'pdfa' && a.source_attachment_id) {
-          slot = slotOf.get(a.source_attachment_id)
-            || (await q1<any>('SELECT slot FROM las_attachments WHERE id = $1', [a.source_attachment_id]))?.slot
-            || (a.is_original_scan ? 'original' : '');
-        } else slot = a.is_original_scan ? 'original' : '';
-        if (!slot) {
-          const used = await q<any>(`SELECT DISTINCT slot FROM las_attachments WHERE letter_id = $1 AND slot ~ '^att[0-9]{2}$'`, [id]);
-          const max = used.reduce((m, r) => Math.max(m, Number(r.slot.slice(3))), 0);
-          if (max >= 99) { skipped++; continue; }
-          slot = `att${String(max + 1).padStart(2, '0')}`;
+  // A file not at its recorded path may have been put back elsewhere in the old folders: find it by checksum.
+  let shaIndex: Map<string, string> | null = null;
+  const findBySha = async (sha: string | null) => {
+    if (!sha) return null;
+    if (!shaIndex) {
+      shaIndex = new Map();
+      for (const f of await oldLayoutFiles()) { try { shaIndex.set(sha256(fs.readFileSync(f)), f); } catch { /* unreadable */ } }
+    }
+    const f = shaIndex.get(sha);
+    return f && fs.existsSync(f) ? f : null;
+  };
+  for (const { id, number } of letters) {
+    try {
+      await serial(id, async () => {
+        const folder = await syncRecordNow(id);
+        if (!folder) return;
+        const atts = await q<any>('SELECT * FROM las_attachments WHERE letter_id = $1 AND slot IS NULL ORDER BY id', [id]);
+        const slotOf = new Map<number, string>();
+        const problems: string[] = [];
+        for (const a of atts) {
+          let from: string;
+          try { from = storedAbs(String(a.storage_path).replace(/\\/g, '/')); } catch { problems.push(`invalid path ${a.storage_path}`); continue; }
+          if (!fs.existsSync(from)) {
+            const found = await findBySha(a.sha256);
+            if (found) from = found;
+            else {
+              // Keep the row as it is: the file may be on another drive or folder (LAS_ARCHIVE_ROOT). It is retried next time.
+              problems.push(`file not found: ${from}`);
+              continue;
+            }
+          }
+          let slot: string;
+          if (a.kind === 'pdfa' && a.source_attachment_id) {
+            slot = slotOf.get(a.source_attachment_id)
+              || (await q1<any>('SELECT slot FROM las_attachments WHERE id = $1', [a.source_attachment_id]))?.slot
+              || (a.is_original_scan ? 'original' : '');
+          } else slot = a.is_original_scan ? 'original' : '';
+          if (!slot) {
+            const used = await q<any>(`SELECT DISTINCT slot FROM las_attachments WHERE letter_id = $1 AND slot ~ '^att[0-9]{2}$'`, [id]);
+            const max = used.reduce((m, r) => Math.max(m, Number(r.slot.slice(3))), 0);
+            if (max >= 99) { problems.push('more than 99 attachments'); continue; }
+            slot = `att${String(max + 1).padStart(2, '0')}`;
+          }
+          const ext = (path.extname(a.storage_path).slice(1) || 'bin').toLowerCase();
+          const srcHash = sha256(fs.readFileSync(from));
+          const last = await q1<any>('SELECT max(file_version) AS v FROM las_attachments WHERE letter_id = $1 AND slot = $2', [id, slot]);
+          let version = (last?.v || 0) + 1;
+          let to = path.join(STORAGE_ROOT, folder, `${slot}_v${version}.${ext}`);
+          // A run that stopped half-way may have left the copy already: reuse it when it is the same file.
+          while (fs.existsSync(to) && sha256(fs.readFileSync(to)) !== srcHash) {
+            version++; to = path.join(STORAGE_ROOT, folder, `${slot}_v${version}.${ext}`);
+          }
+          if (!fs.existsSync(to)) fs.copyFileSync(from, to, fs.constants.COPYFILE_EXCL);
+          if (sha256(fs.readFileSync(to)) !== srcHash) { fs.rmSync(to, { force: true }); problems.push(`copy check failed for ${a.storage_path}`); continue; }
+          const storedName = `${slot}_v${version}.${ext}`;
+          await q('UPDATE las_attachments SET slot = $1, file_version = $2, file_name = $3, storage_path = $4 WHERE id = $5', [slot, version, storedName, `${folder}/${storedName}`, a.id]);
+          try { fs.rmSync(from, { force: true }); } catch (e: any) { leftovers.push(from); logger.warning('Archive migration: old file {Path} could not be removed: {Error}', { LogType: 'Technical', Path: from, Error: e?.message }); }
+          oldDirs.add(path.dirname(from));
+          slotOf.set(a.id, slot);
+          files++;
         }
-        const last = await q1<any>('SELECT max(file_version) AS v FROM las_attachments WHERE letter_id = $1 AND slot = $2', [id, slot]);
-        const version = (last?.v || 0) + 1;
-        const ext = (path.extname(a.storage_path).slice(1) || 'bin').toLowerCase();
-        const storedName = `${slot}_v${version}.${ext}`;
-        const rel = `${folder}/${storedName}`;
-        let from: string;
-        try { from = storedAbs(a.storage_path); } catch { skipped++; continue; }
-        if (!fs.existsSync(from)) {
-          // The file is already gone: keep the row (the weekly check reports it) under its new name.
-          logger.error('Archive migration: file {Path} of record {RecordId} is missing', { LogType: 'Technical', Path: a.storage_path, RecordId: id });
-          await q('UPDATE las_attachments SET slot = $1, file_version = $2, file_name = $3, storage_path = $4 WHERE id = $5', [slot, version, storedName, rel, a.id]);
-          slotOf.set(a.id, slot); skipped++;
-          continue;
-        }
-        const to = path.join(STORAGE_ROOT, rel);
-        fs.copyFileSync(from, to, fs.constants.COPYFILE_EXCL);
-        if (sha256(fs.readFileSync(to)) !== sha256(fs.readFileSync(from))) { fs.rmSync(to, { force: true }); throw new Error(`Copy check failed for ${a.storage_path}`); }
-        await q('UPDATE las_attachments SET slot = $1, file_version = $2, file_name = $3, storage_path = $4 WHERE id = $5', [slot, version, storedName, rel, a.id]);
-        fs.rmSync(from, { force: true });
-        oldDirs.add(path.dirname(from));
-        slotOf.set(a.id, slot);
-        files++;
-      }
-      await q('UPDATE las_letters SET folder_path = $1 WHERE id = $2', [folder, id]);
-      const fresh = await loadForStorage(id);
-      await writeRecordJson(fresh, folder);
-    });
+        if (problems.length) throw new Error(problems.join('; '));
+        await q('UPDATE las_letters SET folder_path = $1 WHERE id = $2', [folder, id]);
+        const fresh = await loadForStorage(id);
+        await writeRecordJson(fresh, folder);
+      });
+    } catch (e: any) {
+      const error = String(e?.message || e).slice(0, 500);
+      failed.push({ id, number: number || null, error });
+      logger.error('Archive migration: record {RecordId} ({Number}) was not moved: {Error}', { LogType: 'Technical', RecordId: id, Number: number, Error: error });
+    }
   }
   // Remove the old folders that are now empty (never a folder that still holds anything).
   const removeEmpty = (dir: string): boolean => {
@@ -457,9 +589,10 @@ export async function migrateStorage(): Promise<{ records: number; files: number
       try { removeEmpty(path.join(STORAGE_ROOT, ent.name)); } catch { /* left for the administrator */ }
     }
   }
-  await q(`INSERT INTO las_settings (key, value, updated_by, updated_at) VALUES ($1, $2::jsonb, 'system', now())
-           ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_by = 'system', updated_at = now()`, [LAYOUT_KEY, JSON.stringify(LAYOUT)]);
-  const result = { records: letters.length, files, skipped };
-  logger.warning('Archive storage moved to cabinets: {Records} records, {Files} files, {Skipped} need attention', { LogType: 'Technical', Records: letters.length, Files: files, Skipped: skipped });
+  const oldFilesLeft = (await oldLayoutFiles(10_000)).length;
+  const result: MigrationResult = { at: new Date().toISOString(), records: letters.length, files, failed: failed.slice(0, 200), leftovers: leftovers.slice(0, 200), recovered, oldFilesLeft };
+  await saveSetting(MIGRATION_KEY, result);
+  if (failed.length === 0) await saveSetting(LAYOUT_KEY, LAYOUT);
+  logger.warning('Archive storage moved to cabinets: {Records} records, {Files} files moved, {Failed} records not moved', { LogType: 'Technical', Records: letters.length, Files: files, Failed: failed.length });
   return result;
 }
