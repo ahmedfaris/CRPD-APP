@@ -745,13 +745,16 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       const res = await apiFetch(`/api/users/${userId}`, {
         method: 'DELETE'
       });
-      if (res.ok) {
+      const data = await res.json().catch(() => ({}));
+      if (res.ok && data.success !== false) {
         await fetchUsers();
         return { success: true };
       }
-      return { success: false, error: 'Failed' };
-    } catch (error) {
-      return { success: false, error: 'Failed' };
+      // Surface the server's real reason (e.g. the account is still referenced elsewhere) instead
+      // of a generic failure, so the screen can tell the user why nothing was deleted.
+      return { success: false, error: data?.error || 'Failed to delete user' };
+    } catch (error: any) {
+      return { success: false, error: error?.message || 'Failed to delete user' };
     }
   };
 

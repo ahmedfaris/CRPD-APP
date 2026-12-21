@@ -709,7 +709,10 @@ router.post('/reset-password-admin', requireAuth, requirePermission('users.updat
     }
 
     res.json({ success: true });
-  } catch (error) {
+  } catch (error: any) {
+    if ((error?.code || error?.cause?.code) === 'AMBIGUOUS_USER') {
+      return res.status(409).json({ error: error.message, code: 'AMBIGUOUS_USER' });
+    }
     logger.error('Failed to reset password administratively for user {TargetUID}: {ErrorMessage}', {
       TargetUID: req.body.uid,
       AdminUser: req.user?.email || 'System',

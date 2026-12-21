@@ -158,7 +158,12 @@ export class UserController {
         }
       }
 
-      await UserModel.deleteUser(target.uid);
+      const removed = await UserModel.deleteUser(target.uid);
+      if (!removed) {
+        // The row was found but nothing was deleted: report it instead of claiming success,
+        // so the screen does not show "deleted" while the user is still there.
+        return res.status(500).json({ success: false, error: 'The account could not be removed. Please try again.' });
+      }
 
       // Sign the deleted user out everywhere (by their real uid, whatever id the URL used)
       await SessionManager.invalidateAllUserSessions(target.uid, 'ADMIN_REVOKED');
@@ -171,10 +176,14 @@ export class UserController {
       res.status(200).json({ success: true });
     } catch (error: any) {
       const code = error?.code || error?.cause?.code;
+      if (code === 'AMBIGUOUS_USER') {
+        return res.status(409).json({ success: false, error: error.message, code: 'AMBIGUOUS_USER' });
+      }
       if (code === '23503') {
         return res.status(409).json({
           success: false,
-          error: 'This user is still referenced (for example as a department manager or role creator). Reassign those first, or lock the account instead.'
+          code: 'USER_REFERENCED',
+          error: 'لا يمكن حذف هذا المستخدم لأنه مرتبط بسجلات أخرى (مثل كونه مدير قسم، أو منشئ دور أو كتاب أو تذكرة). أعد إسناد تلك السجلات أولاً، أو أوقف الحساب (قفله) بدل حذفه. / This user cannot be deleted because other records still reference them (for example as a department manager, or the creator of a role, letter or ticket). Reassign those first, or lock the account instead of deleting it.'
         });
       }
       console.error('UserController.deleteUser error:', error);
@@ -351,6 +360,9 @@ export class UserController {
         res.status(404).json({ success: false, error: 'User not found.' });
       }
     } catch (error: any) {
+      if ((error?.code || error?.cause?.code) === 'AMBIGUOUS_USER') {
+        return res.status(409).json({ success: false, error: error.message, code: 'AMBIGUOUS_USER' });
+      }
       logger.error('Failed to update user {TargetUser}: {ErrorMessage}', {
         TargetUser: req.params.id,
         ErrorMessage: error.message,

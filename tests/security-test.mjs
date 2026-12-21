@@ -74,5 +74,35 @@ const okUp = await req('POST', '/api/ticket-requests/upload', tech, { fileName: 
 const gd = await req('GET', okUp.d.data.fileUrl, emp);
 check('PDF request document opens inline', okUp.s === 201 && /^application\/pdf/.test(gd.h.get('content-type') || '') && /^inline/.test(gd.h.get('content-disposition') || ''));
 
+console.log('\n=== user administration: delete feedback and precise targeting ===');
+// Blocked deletes must return a JSON error the screen can show, never a silent "nothing happened".
+const selfDel = await req('DELETE', `/api/users/${(await req('GET', '/api/auth/me', admin)).d?.data?.uid || 'admin_uid_seed'}`, admin);
+check('deleting your own account is refused with a message', selfDel.s === 400 && !!selfDel.d?.error, selfDel);
+check('deleting a user that does not exist is 404', (await req('DELETE', '/api/users/usr_does_not_exist_zzz', admin)).s === 404);
+
+// An ordinary (unreferenced) account deletes and is really gone.
+const victimEmail = `victim${Date.now() % 100000}@sec.test`;
+const victim = (await req('POST', '/api/users', admin, { email: victimEmail, userName: victimEmail, fullName: 'Victim', initialPassword: PW, role: 'Employee', department: 'Finance' })).d.data;
+const victimDel = await req('DELETE', `/api/users/${victim.uid}`, admin);
+check('an unreferenced user is deleted (200)', victimDel.s === 200 && victimDel.d?.success === true, victimDel);
+const stillThere = (await req('GET', '/api/users', admin)).d?.data?.some(u => u.uid === victim.uid);
+check('the deleted user no longer appears in the list', stillThere === false);
+
+// Changing one user's password must never touch another account.
+const mkUser = async name => {
+  const email = `${name}${Date.now() % 100000}@sec.test`;
+  const u = (await req('POST', '/api/users', admin, { email, userName: email, fullName: name, initialPassword: PW, role: 'Employee', department: 'Finance' })).d.data;
+  await req('PATCH', `/api/users/${u.uid}`, admin, { mustChangePassword: false });
+  await req('POST', '/api/auth/toggle-2fa', admin, { userId: u.uid, enabled: false });
+  return { ...u, email };
+};
+const one = await mkUser('pwone');
+const two = await mkUser('pwtwo');
+const NEWPW = 'Changed!Passw0rd26';
+await req('PATCH', `/api/users/${one.uid}`, admin, { password: NEWPW });
+check('the edited user logs in with the new password', !!(await login(one.email, NEWPW)));
+check('the edited user\'s old password stops working', !(await login(one.email, PW)));
+check('a different user keeps their own password (not changed)', !!(await login(two.email, PW)));
+
 console.log(`\n${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);

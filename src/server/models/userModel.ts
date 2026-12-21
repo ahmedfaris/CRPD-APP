@@ -209,10 +209,13 @@ export class UserModel {
    */
   static async updateUser(idOrUid: string, updates: Record<string, any>): Promise<ApplicationUser | null> {
     try {
-      const isNum = !isNaN(Number(idOrUid));
+      // A uid is unique, so match it on its own. Only a purely numeric identifier is treated as
+      // the primary key. Matching uid OR email OR userName together could edit a different account
+      // when one user's uid equalled another's email or name.
+      const isNum = /^\d+$/.test(String(idOrUid));
       const condition = isNum
-        ? or(eq(users.id, Number(idOrUid)), eq(users.uid, idOrUid), eq(users.email, idOrUid))
-        : or(eq(users.uid, idOrUid), eq(users.email, idOrUid), eq(users.userName, idOrUid));
+        ? eq(users.id, Number(idOrUid))
+        : eq(users.uid, idOrUid);
 
       // Filter only valid columns
       const allowedColumns = new Set([
@@ -259,10 +262,11 @@ export class UserModel {
    */
   static async deleteUser(idOrUid: string): Promise<boolean> {
     try {
-      const isNum = !isNaN(Number(idOrUid));
+      // Match the uid on its own (unique). Only a purely numeric identifier is the primary key.
+      const isNum = /^\d+$/.test(String(idOrUid));
       const condition = isNum
-        ? or(eq(users.id, Number(idOrUid)), eq(users.uid, idOrUid))
-        : or(eq(users.uid, idOrUid), eq(users.email, idOrUid));
+        ? eq(users.id, Number(idOrUid))
+        : eq(users.uid, idOrUid);
 
       const deleted = await db.delete(users).where(condition).returning();
       mockDb.deleteUser(idOrUid);

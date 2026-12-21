@@ -1,5 +1,5 @@
 // src/server/utils/userAdmin.ts
-import { eq, or } from 'drizzle-orm';
+import { eq } from 'drizzle-orm';
 import { db } from '../../db/index.ts';
 import { users, roles } from '../../db/schema.ts';
 import { AuthRequest, getEffectivePermissions } from '../../middleware/auth.ts';
@@ -55,16 +55,34 @@ export async function actorIsAdmin(req: AuthRequest): Promise<boolean> {
 }
 
 /**
- * Find a user by the identifier in the URL (numeric id, uid or email). Never falls back to
+ * Find a user by the identifier in the URL (uid, numeric id or email). Never falls back to
  * values from the request body (that previously made a bad id edit a different user).
+ *
+ * The fields are tried one at a time, each as an exact match, so the result never depends on
+ * which row the database happens to return first: uid (the stable id used by every reference),
+ * then the numeric primary key, then the email. If the email matches more than one account the
+ * lookup refuses rather than pick one at random (duplicate emails caused edits to land on the
+ * wrong user); callers surface that as an error.
  */
 export async function findUserRow(identifier: string) {
   const id = String(identifier ?? '').trim();
   if (!id) return null;
-  const conditions = [eq(users.uid, id), eq(users.email, id.toLowerCase())];
-  if (/^\d+$/.test(id)) conditions.push(eq(users.id, Number(id)));
-  const [row] = await db.select().from(users).where(or(...conditions)).limit(1);
-  return row || null;
+
+  const [byUid] = await db.select().from(users).where(eq(users.uid, id)).limit(1);
+  if (byUid) return byUid;
+
+  if (/^\d+$/.test(id)) {
+    const [byId] = await db.select().from(users).where(eq(users.id, Number(id))).limit(1);
+    if (byId) return byId;
+  }
+
+  const byEmail = await db.select().from(users).where(eq(users.email, id.toLowerCase())).limit(2);
+  if (byEmail.length > 1) {
+    const err: any = new Error(`Ambiguous identifier: ${byEmail.length} accounts share the email ${id.toLowerCase()}.`);
+    err.code = 'AMBIGUOUS_USER';
+    throw err;
+  }
+  return byEmail[0] || null;
 }
 
 export async function countAdminAccounts(excludingUid?: string): Promise<number> {

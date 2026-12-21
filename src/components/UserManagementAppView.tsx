@@ -24,7 +24,8 @@ export function UserManagementAppView({ onBackToHub }: UserManagementAppViewProp
   const [editingUser, setEditingUser] = useState<ApplicationUser | null>(null);
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedTypeFilter, setSelectedTypeFilter] = useState<'ALL' | 'OPERATOR' | 'TECHNICAL' | 'SYSTEM_ADMIN'>('ALL');
-  
+  const [feedback, setFeedback] = useState<{ kind: 'error' | 'success'; text: string } | null>(null);
+
   const { users, adminDeleteUser, adminUpdateUser, currentUser, logout, isAdmin, hasPermission } = useAuth();
   const canCreateUser = isAdmin || hasPermission('User & Role Management.Create') || hasPermission('users.create') || hasPermission('users.manage');
   const canEditUser = isAdmin || hasPermission('User & Role Management.Edit') || hasPermission('users.update') || hasPermission('users.manage');
@@ -144,7 +145,21 @@ export function UserManagementAppView({ onBackToHub }: UserManagementAppViewProp
       <main className="flex-1 w-full bg-slate-50">
         {currentTab === 'dashboard' && (
           <div className="max-w-7xl mx-auto w-full px-4 sm:px-6 lg:px-8 py-8 space-y-6">
-            
+
+            {feedback && (
+              <div
+                role="alert"
+                className={`flex items-start justify-between gap-3 rounded-xl border px-4 py-3 text-sm ${
+                  feedback.kind === 'error'
+                    ? 'bg-rose-50 border-rose-200 text-rose-800'
+                    : 'bg-emerald-50 border-emerald-200 text-emerald-800'
+                }`}
+              >
+                <span>{feedback.text}</span>
+                <button type="button" onClick={() => setFeedback(null)} className="shrink-0 font-bold opacity-70 hover:opacity-100 cursor-pointer" aria-label={language === 'ar' ? 'إغلاق' : 'Dismiss'}>×</button>
+              </div>
+            )}
+
             {/* Top Stats Overview with User Types */}
             <div className="grid grid-cols-2 sm:grid-cols-4 gap-4">
               <div 
@@ -436,14 +451,19 @@ export function UserManagementAppView({ onBackToHub }: UserManagementAppViewProp
                                   </button>
                                 )}
                                 {canDeleteUser && (
-                                  <button 
-                                    onClick={() => {
-                                      if (window.confirm(language === 'ar' ? 'هل أنت متأكد من حذف هذا المستخدم؟' : 'Are you sure you want to delete this user?')) {
-                                        adminDeleteUser(u.id);
+                                  <button
+                                    onClick={async () => {
+                                      if (!window.confirm(language === 'ar' ? `هل أنت متأكد من حذف المستخدم "${u.fullName}"؟` : `Are you sure you want to delete "${u.fullName}"?`)) return;
+                                      setFeedback(null);
+                                      const res = await adminDeleteUser(u.uid || String(u.id));
+                                      if (res.success) {
+                                        setFeedback({ kind: 'success', text: language === 'ar' ? `تم حذف المستخدم "${u.fullName}".` : `User "${u.fullName}" deleted.` });
+                                      } else {
+                                        setFeedback({ kind: 'error', text: res.error || (language === 'ar' ? 'تعذّر حذف المستخدم.' : 'Could not delete the user.') });
                                       }
                                     }}
-                                    className="p-1.5 text-rose-600 hover:bg-rose-50 rounded-lg transition cursor-pointer" 
-                                    title="Delete"
+                                    className="p-1.5 text-rose-600 hover:bg-rose-50 rounded-lg transition cursor-pointer"
+                                    title={language === 'ar' ? 'حذف المستخدم' : 'Delete'}
                                   >
                                     <Trash2 className="w-4 h-4" />
                                   </button>
