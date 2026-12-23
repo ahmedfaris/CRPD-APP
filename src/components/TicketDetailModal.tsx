@@ -14,7 +14,7 @@ import {
 import { StarPrioritySelector, starsToPriority } from './StarPrioritySelector';
 import { PictureAttachmentsUploader } from './PictureAttachmentsUploader';
 import { isPdfAttachment, openPdfAttachment } from '../utils/attachments';
-import { userRequestActionLabel } from '../utils/userRequests';
+import { userRequestActionLabel, entryLocation } from '../utils/userRequests';
 import { 
   X, 
   Clock, 
@@ -402,13 +402,46 @@ export function TicketDetailModal({ ticketId, onClose }: TicketDetailModalProps)
                   </span>
                 </div>
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-emerald-900 pt-1">
-                  <div><strong>{language === 'ar' ? 'اسم المستخدم:' : 'Username:'}</strong> <span dir="ltr">{ticket.userRequestDetails.targetUsername || '—'}</span></div>
-                  <div><strong>{language === 'ar' ? 'الاسم الكامل:' : 'Full name:'}</strong> {ticket.userRequestDetails.targetFullName || '—'}</div>
-                  <div><strong>{language === 'ar' ? 'قسم المستخدم:' : 'Department:'}</strong> {ticket.userRequestDetails.targetDepartment || '—'}</div>
-                  <div><strong>{language === 'ar' ? 'رقم الطلب:' : 'Request number:'}</strong> {ticket.userRequestDetails.requestNumber || '—'}</div>
-                  <div><strong>{language === 'ar' ? 'تاريخ الطلب:' : 'Request date:'}</strong> <span dir="ltr">{ticket.userRequestDetails.requestDate || '—'}</span></div>
-                  <div><strong>{language === 'ar' ? 'الصلاحيات المطلوبة:' : 'Requested Roles:'}</strong> {ticket.userRequestDetails.roleOrPermissions || 'Standard'}</div>
+                  <div><strong>{language === 'ar' ? 'رقم الكتاب:' : 'Request number:'}</strong> {ticket.userRequestDetails.requestNumber || '—'}</div>
+                  <div><strong>{language === 'ar' ? 'تاريخ الكتاب:' : 'Request date:'}</strong> <span dir="ltr">{ticket.userRequestDetails.requestDate || '—'}</span></div>
                 </div>
+                {(() => {
+                  const d = ticket.userRequestDetails!;
+                  const people = (Array.isArray(d.users) && d.users.length)
+                    ? d.users
+                    : [{ fullName: d.targetFullName, username: d.targetUsername, department: d.targetDepartment, permissions: d.roleOrPermissions }];
+                  return (
+                    <div className="pt-1">
+                      <div className="text-[11px] font-bold text-emerald-950 mb-1">
+                        {language === 'ar' ? `الأشخاص المشمولون (${people.length})` : `Nominated users (${people.length})`}
+                      </div>
+                      <div className="overflow-x-auto rounded-lg border border-emerald-200 bg-white">
+                        <table className="w-full text-[11px]">
+                          <thead className="bg-emerald-100/70">
+                            <tr>
+                              <th className="px-2 py-1 text-start font-bold text-emerald-950 w-6">#</th>
+                              <th className="px-2 py-1 text-start font-bold text-emerald-950">{language === 'ar' ? 'الاسم' : 'Name'}</th>
+                              <th className="px-2 py-1 text-start font-bold text-emerald-950">{language === 'ar' ? 'اسم المستخدم' : 'Username'}</th>
+                              <th className="px-2 py-1 text-start font-bold text-emerald-950">{language === 'ar' ? 'الموقع' : 'Location'}</th>
+                              <th className="px-2 py-1 text-start font-bold text-emerald-950">{language === 'ar' ? 'الصلاحيات' : 'Permissions'}</th>
+                            </tr>
+                          </thead>
+                          <tbody>
+                            {people.map((p: any, i: number) => (
+                              <tr key={i} className="border-t border-emerald-100 align-top">
+                                <td className="px-2 py-1 text-slate-600">{i + 1}</td>
+                                <td className="px-2 py-1 font-semibold text-slate-900">{p.fullName || '—'}</td>
+                                <td className="px-2 py-1 text-slate-900 break-all" dir="ltr">{p.username || '—'}</td>
+                                <td className="px-2 py-1 text-slate-900">{entryLocation(p) || p.department || '—'}</td>
+                                <td className="px-2 py-1 text-slate-900">{p.permissions || '—'}</td>
+                              </tr>
+                            ))}
+                          </tbody>
+                        </table>
+                      </div>
+                    </div>
+                  );
+                })()}
                 {ticket.userRequestDetails.businessJustification && (
                   <p className="text-[11px] text-slate-600 pt-1 border-t border-emerald-200/60">
                     <strong>{language === 'ar' ? 'المبرر التشغيلي:' : 'Justification:'}</strong> {ticket.userRequestDetails.businessJustification}

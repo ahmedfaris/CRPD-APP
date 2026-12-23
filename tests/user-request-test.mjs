@@ -27,14 +27,26 @@ const hr = await makeUser(`urhr${tag}@test.local`, 'Huda HR', 'Employee', 'Opera
 check('test users signed in', tech.token && fin.token && hr.token);
 
 const base = { title: 'طلب حساب', description: '<p>x</p>', ticketType: 'User Request', priorityStars: 2, targetSystem: 'Active Directory' };
-const full = (action, extra = {}) => ({ ...base, userRequestAction: action, userRequestDetails: { targetUsername: 'a.hassan', targetDepartment: 'المالية', requestNumber: `RQ/${tag}/1`, requestDate: '2026-11-10', ...extra } });
+// Legacy single-user payload: a full name is now required to create, username identifies an
+// existing account. The server folds these fields into a one-person `users` list.
+const full = (action, extra = {}) => ({ ...base, userRequestAction: action, userRequestDetails: { targetFullName: 'Ali Hassan', targetUsername: 'a.hassan', targetDepartment: 'المالية', requestNumber: `RQ/${tag}/1`, requestDate: '2026-11-10', ...extra } });
 
 console.log('\n=== required fields ===');
-for (const action of ['Create New User', 'Suspend User', 'Modify User Account & Permissions']) {
+// Create needs a name + a location; suspend/modify need the username; all need the book number/date.
+const perAction = {
+  'Create New User': 'users[0].department',
+  'Suspend User': 'users[0].username',
+  'Modify User Account & Permissions': 'users[0].username',
+};
+for (const action of Object.keys(perAction)) {
   const r = await req('POST', '/api/tickets', { token: fin.token, body: { ...base, userRequestAction: action, userRequestDetails: { targetFullName: 'Ali' } } });
-  check(`${action}: missing username/department/number/date -> 400 naming them`, r.status === 400 && ['targetUsername', 'targetDepartment', 'requestNumber', 'requestDate'].every(f => r.data.fields?.includes(f)), `${r.status} ${short(r.data)}`);
+  check(`${action}: missing book number/date and the per-person field -> 400 naming them`,
+    r.status === 400 && ['requestNumber', 'requestDate', perAction[action]].every(f => r.data.fields?.includes(f)), `${r.status} ${short(r.data)}`);
 }
-let r = await req('POST', '/api/tickets', { token: fin.token, body: full('Create New User', { requestDate: '2026-02-30' }) });
+// No nominated people at all names the list.
+let r = await req('POST', '/api/tickets', { token: fin.token, body: { ...base, userRequestAction: 'Create New User', userRequestDetails: { requestNumber: `RQ/${tag}/9`, requestDate: '2026-11-10', users: [] } } });
+check('a create request with no users -> 400 naming users', r.status === 400 && r.data.fields?.includes('users'), short(r.data));
+r = await req('POST', '/api/tickets', { token: fin.token, body: full('Create New User', { requestDate: '2026-02-30' }) });
 check('impossible date rejected', r.status === 400 && r.data.fields?.includes('requestDate'), short(r.data));
 r = await req('POST', '/api/tickets', { token: fin.token, body: full('Create New User', { requestDate: '2099-01-01' }) });
 check('future date rejected', r.status === 400 && r.data.fields?.includes('requestDate'), short(r.data));
@@ -64,12 +76,41 @@ check('ticket details return the request number and date', one.data?.data?.userR
 const hw = await req('POST', '/api/tickets', { token: fin.token, body: { title: 'printer', description: '<p>x</p>', ticketType: 'Hardware Maintenance', userRequestAction: 'Create New User', userRequestDetails: { targetUsername: 'zzz' } } });
 check('other ticket types drop user-request fields', hw.status === 201 && !hw.data.data.userRequestDetails && !hw.data.data.userRequestAction, short(hw.data?.data?.userRequestDetails));
 
+console.log('\n=== several users in one request ===');
+// One official book nominates many people, each with their own location and permissions.
+const many = await req('POST', '/api/tickets', { token: fin.token, body: { ...base, userRequestAction: 'Create New User', userRequestDetails: {
+  requestNumber: `RQ/${tag}/MU`, requestDate: '2026-11-15',
+  users: [
+    { fullName: 'أزهر كريم جمعة', directorate: 'الأنبار', department: 'لجنة الرمادي', permissions: 'مدخل بيانات - مسؤول الإحالات الطبية' },
+    { fullName: 'ليث محمد خضير', directorate: 'الأنبار', department: 'لجنة العامرية', division: 'شعبة التقارير', permissions: 'مدخل بيانات' },
+    { fullName: 'مثنى محمد محمود', directorate: 'الأنبار', department: 'لجنة الفلوجة', permissions: 'مدخل القرارات' },
+  ],
+} } });
+check('a request naming several users is saved', many.status === 201, short(many.data));
+const manyId = many.data?.data?.id;
+check('all three people are stored', (many.data?.data?.userRequestDetails?.users || []).length === 3, short(many.data?.data?.userRequestDetails?.users));
+check('the summary points at the first person', many.data?.data?.userRequestDetails?.targetFullName === 'أزهر كريم جمعة', short(many.data?.data?.userRequestDetails));
+const manyGet = await req('GET', `/api/tickets/${manyId}`, { token: fin.token });
+check('details keep each person\'s location and permissions', (() => {
+  const u = manyGet.data?.data?.userRequestDetails?.users || [];
+  return u.length === 3 && u[1].division === 'شعبة التقارير' && u[2].department === 'لجنة الفلوجة';
+})(), short(manyGet.data?.data?.userRequestDetails?.users));
+// A bad row inside the list is named by its index.
+const badRow = await req('POST', '/api/tickets', { token: fin.token, body: { ...base, userRequestAction: 'Create New User', userRequestDetails: {
+  requestNumber: `RQ/${tag}/BR`, requestDate: '2026-11-15',
+  users: [ { fullName: 'اسم صحيح', department: 'لجنة الرمادي' }, { permissions: 'مدخل بيانات' } ],
+} } });
+check('a nameless row in the list -> 400 naming users[1]', badRow.status === 400 && badRow.data.fields?.some(f => f.startsWith('users[1]')), short(badRow.data));
+
 console.log('\n=== report ===');
 const mine = (rows) => rows.filter(x => [created.create.id, created.suspend.id, created.modify.id, resetId].includes(x.id));
 let rep = await req('GET', '/api/tickets/reports/user-requests?from=2026-11-01&to=2026-11-30', { token: tech.token });
 check('report responds', rep.status === 200 && rep.data.success, short(rep.data));
 let rows = mine(rep.data.data.rows);
 check('November contains the create and suspend requests, not October\'s', rows.some(x => x.id === created.create.id) && rows.some(x => x.id === created.suspend.id) && !rows.some(x => x.id === created.modify.id), short(rows));
+const manyRows = rep.data.data.rows.filter(x => x.id === manyId);
+check('the report lists one row per nominated user (3 for the multi-user request)', manyRows.length === 3, short(manyRows.map(x => x.fullName)));
+check('each multi-user row carries its own name and location', manyRows.some(x => x.fullName === 'ليث محمد خضير' && x.department.includes('شعبة التقارير')), short(manyRows));
 const row = rows.find(x => x.id === created.create.id);
 check('row has username, department, request, number, date, status', row && row.username === 'a.hassan' && row.department === 'المالية' && row.action === 'Create New User' && row.requestNumber === `RQ/${tag}/1` && row.date === '2026-11-10' && row.status === 'Open', short(row));
 check('totals add up', rep.data.data.total === rep.data.data.rows.length && rep.data.data.completed + rep.data.data.open === rep.data.data.total

@@ -5,7 +5,7 @@ import { TicketModel } from '../models/ticketModel.ts';
 import { logger } from '../utils/logger.ts';
 import { TicketArchiveService } from '../services/ticketArchiveService.ts';
 import { getTicketAccess, canViewTicket, sanitizeTicketFor, forbidTicket } from '../utils/ticketAccess.ts';
-import { USER_REQUEST_ACTION_LIST, missingUserRequestFields, isValidIsoDate } from '../../utils/userRequests.ts';
+import { USER_REQUEST_ACTION_LIST, isValidIsoDate, validateUserRequestList, isEmptyUserEntry, type UserRequestEntry } from '../../utils/userRequests.ts';
 
 function getParam(val: string | string[] | undefined): string {
   if (!val) return '';
@@ -32,20 +32,51 @@ export function prepareNewTicket(input: any): NewTicketCheck {
     if (!action || !(USER_REQUEST_ACTION_LIST as readonly string[]).includes(action)) return { ok: false, status: 400, error: 'Choose the requested action' };
     const raw = req.body.userRequestDetails && typeof req.body.userRequestDetails === 'object' ? req.body.userRequestDetails : {};
     const clean = (v: unknown, max: number) => String(v ?? '').trim().slice(0, max);
-    const details = {
-      targetFullName: clean(raw.targetFullName, 200),
-      targetUsername: clean(raw.targetUsername, 120),
-      targetDepartment: clean(raw.targetDepartment, 200),
-      requestNumber: clean(raw.requestNumber, 60),
-      requestDate: isValidIsoDate(raw.requestDate) ? String(raw.requestDate) : '',
-      roleOrPermissions: clean(raw.roleOrPermissions, 1000),
-      businessJustification: clean(raw.businessJustification, 4000),
-    };
+
+    // The official book's number and date belong to the ticket (one book may name many people).
+    const requestNumber = clean(raw.requestNumber, 60);
+    const requestDate = isValidIsoDate(raw.requestDate) ? String(raw.requestDate) : '';
+    const businessJustification = clean(raw.businessJustification, 4000);
+
+    // One or more nominated people. Accept the new `users` array; fall back to the legacy
+    // single-user fields so older clients and the archive→ticket flow keep working.
+    const cleanEntry = (e: any): UserRequestEntry => ({
+      fullName: clean(e?.fullName ?? e?.targetFullName, 200),
+      username: clean(e?.username ?? e?.targetUsername, 120),
+      directorate: clean(e?.directorate, 200),
+      department: clean(e?.department ?? e?.targetDepartment, 200),
+      division: clean(e?.division, 200),
+      permissions: clean(e?.permissions ?? e?.roleOrPermissions, 1000),
+    });
+    let users: UserRequestEntry[] = Array.isArray(raw.users)
+      ? raw.users.slice(0, 200).map(cleanEntry)
+      : [cleanEntry(raw)];
+    users = users.filter(e => !isEmptyUserEntry(e));
+
     // Latest calendar date anywhere (UTC+14), so a request dated "today" is never rejected.
     const latestToday = new Date(Date.now() + 14 * 3600 * 1000).toISOString().slice(0, 10);
-    const missing = missingUserRequestFields(action, details, latestToday);
-    if (missing.length) return { ok: false, status: 400, error: `Missing or invalid user request fields: ${missing.join(', ')}`, fields: missing };
-    req.body.userRequestDetails = details;
+    const problems = validateUserRequestList(action, { requestNumber, requestDate }, users, latestToday);
+    if (problems.ticket.length || problems.noEntries || problems.entries.length) {
+      const fields = [
+        ...problems.ticket,
+        ...(problems.noEntries ? ['users'] : []),
+        ...problems.entries.flatMap(en => en.fields.map(f => `users[${en.index}].${f}`)),
+      ];
+      return { ok: false, status: 400, error: `Missing or invalid user request fields: ${fields.join(', ')}`, fields };
+    }
+
+    const first = users[0] || ({} as UserRequestEntry);
+    req.body.userRequestDetails = {
+      // Summary = first person, so existing reports and the detail view keep rendering.
+      targetFullName: first.fullName || '',
+      targetUsername: first.username || '',
+      targetDepartment: [first.directorate, first.department, first.division].map(x => String(x || '').trim()).filter(Boolean).join(' / ') || first.department || '',
+      roleOrPermissions: first.permissions || '',
+      requestNumber,
+      requestDate,
+      businessJustification,
+      users,
+    };
   } else {
     delete req.body.userRequestAction;
     delete req.body.userRequestDetails;
@@ -168,25 +199,34 @@ export class TicketController {
       const all = await TicketModel.getAllTickets({});
       const rows = all
         .filter((t: any) => t.ticketType === 'User Request' && canViewTicket(t, access))
-        .map((t: any) => {
+        .flatMap((t: any) => {
           const d = t.userRequestDetails || {};
           const created = t.createdAt ? new Date(t.createdAt).toISOString().slice(0, 10) : '';
-          return {
-            id: t.id,
-            ticketNo: t.ticketNo,
-            username: d.targetUsername || '',
-            fullName: d.targetFullName || '',
-            department: d.targetDepartment || '',
-            action: t.userRequestAction || '',
-            requestNumber: d.requestNumber || '',
-            requestDate: d.requestDate || '',
-            date: d.requestDate || created,
-            createdAt: t.createdAt,
-            status: t.status,
-            stage: t.stage,
-            requesterName: t.requesterName,
-            assigneeName: t.assigneeName || '',
-          };
+          // One row per nominated person. Older tickets carry only the summary fields.
+          const people: any[] = Array.isArray(d.users) && d.users.length
+            ? d.users
+            : [{ fullName: d.targetFullName, username: d.targetUsername, department: d.targetDepartment, permissions: d.roleOrPermissions }];
+          return people.map((p: any, i: number) => {
+            const loc = [p.directorate, p.department, p.division].map((x: any) => String(x || '').trim()).filter(Boolean).join(' / ');
+            return {
+              id: t.id,
+              ticketNo: t.ticketNo,
+              rowKey: `${t.id}-${i}`,
+              username: p.username || '',
+              fullName: p.fullName || '',
+              department: loc || p.department || '',
+              permissions: p.permissions || '',
+              action: t.userRequestAction || '',
+              requestNumber: d.requestNumber || '',
+              requestDate: d.requestDate || '',
+              date: d.requestDate || created,
+              createdAt: t.createdAt,
+              status: t.status,
+              stage: t.stage,
+              requesterName: t.requesterName,
+              assigneeName: t.assigneeName || '',
+            };
+          });
         })
         .filter(r => (!from || r.date >= from) && (!to || r.date <= to))
         .filter(r => (!action || r.action === action) && (!status || r.status === status)

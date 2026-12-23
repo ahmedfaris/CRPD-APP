@@ -20,7 +20,8 @@ import { WordEditor } from './WordEditor';
 import { PictureAttachmentsUploader } from './PictureAttachmentsUploader';
 import { isPdfAttachment } from '../utils/attachments';
 import { StarPrioritySelector, starsToPriority } from './StarPrioritySelector';
-import { USER_REQUEST_ACTION_LIST, ACTIONS_NEEDING_REQUEST_INFO, userRequestActionLabel, missingUserRequestFields } from '../utils/userRequests';
+import { USER_REQUEST_ACTION_LIST, ACTIONS_NEEDING_REQUEST_INFO, userRequestActionLabel, validateUserRequestList, isEmptyUserEntry, entryLocation, type UserRequestListErrors } from '../utils/userRequests';
+import { UserRequestUsersList, emptyUserEntry, type UEntry } from './UserRequestUsersList';
 import { 
   X, 
   Wrench, 
@@ -74,7 +75,7 @@ export function CreateTicketModal({ onClose, onCreated }: CreateTicketModalProps
   const { createTicket, tickets, addComment, systemSettings } = useTickets();
   const { currentUser, isOperationalUser, isTechnicalUser, isAdmin } = useAuth();
   const isTech = Boolean(isTechnicalUser || isAdmin);
-  const { getAllDepartments } = useOrg();
+  const { getAllDepartments, orgData } = useOrg();
   const { language, dir } = useLanguage();
 
   // 2-Step Wizard:
@@ -123,14 +124,12 @@ export function CreateTicketModal({ onClose, onCreated }: CreateTicketModalProps
 
   // Specific: User Request
   const [userRequestAction, setUserRequestAction] = useState<UserRequestAction>('Create New User');
-  const [targetFullName, setTargetFullName] = useState('');
-  const [targetUsername, setTargetUsername] = useState('');
-  const [targetDepartment, setTargetDepartment] = useState('');
   const [requestNumber, setRequestNumber] = useState('');
   const [requestDate, setRequestDate] = useState('');
-  const [userReqErrors, setUserReqErrors] = useState<string[]>([]);
-  const [roleOrPermissions, setRoleOrPermissions] = useState('');
   const [businessJustification, setBusinessJustification] = useState('');
+  // One ticket can nominate several people (an official book often names many).
+  const [users, setUsers] = useState<UEntry[]>([emptyUserEntry()]);
+  const [userReqErrors, setUserReqErrors] = useState<UserRequestListErrors>({ ticket: [], entries: [], noEntries: false });
 
   // Picture attachments (JPEG/PNG up to 3)
   const [attachments, setAttachments] = useState<TicketAttachment[]>([]);
@@ -217,10 +216,14 @@ export function CreateTicketModal({ onClose, onCreated }: CreateTicketModalProps
     }
 
     if (selectedType === 'User Request') {
-      const missing = missingUserRequestFields(userRequestAction, { targetUsername, targetDepartment, requestNumber, requestDate }, todayLocal());
-      setUserReqErrors(missing);
-      if (missing.length) {
-        requestAnimationFrame(() => document.getElementById(`ur-${missing[0]}`)?.focus());
+      const problems = validateUserRequestList(userRequestAction, { requestNumber, requestDate }, users, todayLocal());
+      setUserReqErrors(problems);
+      if (problems.ticket.length || problems.noEntries || problems.entries.length) {
+        requestAnimationFrame(() => {
+          const first = problems.ticket[0];
+          document.getElementById(first ? `ur-${first}` : 'ur-users-list')?.scrollIntoView({ block: 'center' });
+          if (first) document.getElementById(`ur-${first}`)?.focus();
+        });
         return;
       }
     }
@@ -266,13 +269,17 @@ export function CreateTicketModal({ onClose, onCreated }: CreateTicketModalProps
             : undefined,
           userRequestAction: selectedType === 'User Request' ? userRequestAction : undefined,
           userRequestDetails: selectedType === 'User Request' ? {
-            targetFullName: targetFullName.trim(),
-            targetUsername: targetUsername.trim(),
-            targetDepartment: targetDepartment.trim(),
             requestNumber: requestNumber.trim(),
             requestDate: requestDate || undefined,
-            roleOrPermissions: roleOrPermissions.trim(),
             businessJustification: businessJustification.trim(),
+            users: users.filter(e => !isEmptyUserEntry(e)).map(e => ({
+              fullName: e.fullName.trim(),
+              username: e.username.trim(),
+              directorate: e.directorate.trim(),
+              department: e.department.trim(),
+              division: e.division.trim(),
+              permissions: e.permissions.trim(),
+            })),
           } : undefined,
           hardwareDetails: selectedType === 'Hardware Maintenance' ? {
             deviceId: selectedDeviceId || undefined,
@@ -565,20 +572,55 @@ export function CreateTicketModal({ onClose, onCreated }: CreateTicketModalProps
                       </button>
                     ))}
                   </div>
-                  <UserRequestFields
-                    ar={language === 'ar'}
-                    required={needsRequestInfo}
-                    errors={userReqErrors}
-                    departments={orgDepts.map(d => (language === 'ar' ? d.nameAr || d.nameEn : d.nameEn || d.nameAr)).filter(Boolean)}
-                    showPermissions={userRequestAction !== 'Suspend User' && userRequestAction !== 'Delete User' && userRequestAction !== 'Reset Password / Unlock Account'}
-                    values={{ targetUsername, targetFullName, targetDepartment, requestNumber, requestDate, roleOrPermissions, businessJustification }}
-                    onChange={(k, v) => {
-                      const set: Record<string, (x: string) => void> = { targetUsername: setTargetUsername, targetFullName: setTargetFullName, targetDepartment: setTargetDepartment, requestNumber: setRequestNumber, requestDate: setRequestDate, roleOrPermissions: setRoleOrPermissions, businessJustification: setBusinessJustification };
-                      set[k](v);
-                      if (userReqErrors.includes(k)) setUserReqErrors(userReqErrors.filter(e => e !== k));
-                    }}
-                    max={todayLocal()}
-                  />
+                  {/* Ticket-level: the official book that covers every nominated person. */}
+                  {needsRequestInfo && (
+                    <p className="text-xs text-emerald-950">
+                      {language === 'ar'
+                        ? 'الحقول المعلَّمة بـ * مطلوبة. رقم وتاريخ الكتاب الرسمي يخصّان البلاغ بأكمله، ويمكن أن يشمل الكتاب الواحد أكثر من مستخدم.'
+                        : 'Fields marked * are required. The official book number and date apply to the whole ticket, which may name several users.'}
+                    </p>
+                  )}
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                    <div>
+                      <label htmlFor="ur-requestNumber" className="block text-xs font-bold text-slate-800 mb-1">
+                        {language === 'ar' ? 'رقم الكتاب الرسمي' : 'Official book number'}{needsRequestInfo && <span className="text-rose-700" aria-hidden="true"> *</span>}
+                      </label>
+                      <input id="ur-requestNumber" type="text" value={requestNumber} autoComplete="off"
+                        onChange={e => { setRequestNumber(e.target.value); if (userReqErrors.ticket.includes('requestNumber')) setUserReqErrors({ ...userReqErrors, ticket: userReqErrors.ticket.filter(f => f !== 'requestNumber') }); }}
+                        className={`w-full px-3 py-2 border rounded-lg text-sm text-slate-900 bg-white focus:outline-none focus:ring-2 focus:ring-emerald-600 ${userReqErrors.ticket.includes('requestNumber') ? 'border-rose-600 ring-1 ring-rose-600' : 'border-slate-400'}`} />
+                    </div>
+                    <div>
+                      <label htmlFor="ur-requestDate" className="block text-xs font-bold text-slate-800 mb-1">
+                        {language === 'ar' ? 'تاريخ الكتاب' : 'Book date'}{needsRequestInfo && <span className="text-rose-700" aria-hidden="true"> *</span>}
+                      </label>
+                      <input id="ur-requestDate" type="date" value={requestDate} max={todayLocal()} dir="ltr"
+                        onChange={e => { setRequestDate(e.target.value); if (userReqErrors.ticket.includes('requestDate')) setUserReqErrors({ ...userReqErrors, ticket: userReqErrors.ticket.filter(f => f !== 'requestDate') }); }}
+                        className={`w-full px-3 py-2 border rounded-lg text-sm text-slate-900 bg-white focus:outline-none focus:ring-2 focus:ring-emerald-600 ${userReqErrors.ticket.includes('requestDate') ? 'border-rose-600 ring-1 ring-rose-600' : 'border-slate-400'}`} />
+                    </div>
+                    <div>
+                      <label htmlFor="ur-justification" className="block text-xs font-bold text-slate-800 mb-1">{language === 'ar' ? 'ملاحظات / سبب الطلب' : 'Notes / reason'}</label>
+                      <input id="ur-justification" type="text" value={businessJustification} autoComplete="off"
+                        onChange={e => setBusinessJustification(e.target.value)}
+                        className="w-full px-3 py-2 border border-slate-400 rounded-lg text-sm text-slate-900 bg-white focus:outline-none focus:ring-2 focus:ring-emerald-600" />
+                    </div>
+                  </div>
+
+                  <div id="ur-users-list" className="pt-1">
+                    {userReqErrors.noEntries && (
+                      <div role="alert" className="mb-2 text-xs font-semibold text-rose-800 bg-rose-50 border border-rose-300 rounded-lg px-3 py-2">
+                        {language === 'ar' ? 'أضف مستخدماً واحداً على الأقل.' : 'Add at least one user.'}
+                      </div>
+                    )}
+                    <UserRequestUsersList
+                      ar={language === 'ar'}
+                      action={userRequestAction}
+                      orgData={orgData}
+                      users={users}
+                      entryErrors={userReqErrors.entries}
+                      onChange={next => { setUsers(next); if (userReqErrors.entries.length || userReqErrors.noEntries) setUserReqErrors({ ...userReqErrors, entries: [], noEntries: false }); }}
+                      showPermissions={userRequestAction !== 'Suspend User' && userRequestAction !== 'Delete User' && userRequestAction !== 'Reset Password / Unlock Account'}
+                    />
+                  </div>
                 </div>
               )}
 
@@ -720,12 +762,35 @@ export function CreateTicketModal({ onClose, onCreated }: CreateTicketModalProps
                   <div className="text-xs font-bold text-emerald-950 border-b border-emerald-200 pb-1.5">
                     {language === 'ar' ? 'بيانات طلب المستخدم' : 'User request'}: {getUserActionLabel(userRequestAction)}
                   </div>
-                  <dl className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs">
-                    <div><dt className="text-slate-600">{language === 'ar' ? 'اسم المستخدم' : 'Username'}</dt><dd className="font-bold text-slate-900 break-all">{targetUsername || '—'}</dd></div>
-                    <div><dt className="text-slate-600">{language === 'ar' ? 'قسم المستخدم' : 'Department'}</dt><dd className="font-bold text-slate-900">{targetDepartment || '—'}</dd></div>
-                    <div><dt className="text-slate-600">{language === 'ar' ? 'رقم الطلب' : 'Request number'}</dt><dd className="font-bold text-slate-900">{requestNumber || '—'}</dd></div>
-                    <div><dt className="text-slate-600">{language === 'ar' ? 'تاريخ الطلب' : 'Request date'}</dt><dd className="font-bold text-slate-900" dir="ltr">{requestDate || '—'}</dd></div>
+                  <dl className="grid grid-cols-2 sm:grid-cols-3 gap-3 text-xs">
+                    <div><dt className="text-slate-600">{language === 'ar' ? 'رقم الكتاب' : 'Book number'}</dt><dd className="font-bold text-slate-900">{requestNumber || '—'}</dd></div>
+                    <div><dt className="text-slate-600">{language === 'ar' ? 'تاريخ الكتاب' : 'Book date'}</dt><dd className="font-bold text-slate-900" dir="ltr">{requestDate || '—'}</dd></div>
+                    <div><dt className="text-slate-600">{language === 'ar' ? 'عدد المستخدمين' : 'Users'}</dt><dd className="font-bold text-slate-900">{users.filter(u => !isEmptyUserEntry(u)).length}</dd></div>
                   </dl>
+                  <div className="overflow-x-auto rounded-lg border border-emerald-200">
+                    <table className="w-full text-xs">
+                      <thead className="bg-emerald-100/60">
+                        <tr>
+                          <th className="px-2 py-1.5 text-start font-bold text-emerald-950 w-6">#</th>
+                          <th className="px-2 py-1.5 text-start font-bold text-emerald-950">{language === 'ar' ? 'الاسم' : 'Name'}</th>
+                          <th className="px-2 py-1.5 text-start font-bold text-emerald-950">{language === 'ar' ? 'اسم المستخدم' : 'Username'}</th>
+                          <th className="px-2 py-1.5 text-start font-bold text-emerald-950">{language === 'ar' ? 'الموقع' : 'Location'}</th>
+                          <th className="px-2 py-1.5 text-start font-bold text-emerald-950">{language === 'ar' ? 'الصلاحيات' : 'Permissions'}</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {users.filter(u => !isEmptyUserEntry(u)).map((u, i) => (
+                          <tr key={i} className="border-t border-emerald-100 align-top">
+                            <td className="px-2 py-1.5 text-slate-700">{i + 1}</td>
+                            <td className="px-2 py-1.5 font-bold text-slate-900">{u.fullName || '—'}</td>
+                            <td className="px-2 py-1.5 text-slate-900 break-all" dir="ltr">{u.username || '—'}</td>
+                            <td className="px-2 py-1.5 text-slate-900">{entryLocation(u) || '—'}</td>
+                            <td className="px-2 py-1.5 text-slate-900">{u.permissions || '—'}</td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
                 </div>
               )}
 
@@ -898,76 +963,6 @@ export function CreateTicketModal({ onClose, onCreated }: CreateTicketModalProps
         </div>
 
       </div>
-    </div>
-  );
-}
-
-
-/** Fields of a user-account request: who, which department, and the official request's number and date. */
-function UserRequestFields({ ar, required, errors, departments, showPermissions, values, onChange, max }: {
-  ar: boolean;
-  required: boolean;
-  errors: string[];
-  departments: string[];
-  showPermissions: boolean;
-  values: Record<'targetUsername' | 'targetFullName' | 'targetDepartment' | 'requestNumber' | 'requestDate' | 'roleOrPermissions' | 'businessJustification', string>;
-  onChange: (key: string, value: string) => void;
-  max: string;
-}) {
-  const inputCls = (bad: boolean) => `w-full px-3 py-2 border rounded-lg text-sm text-slate-900 bg-white focus:outline-none focus:ring-2 focus:ring-emerald-600 ${bad ? 'border-rose-600 ring-1 ring-rose-600' : 'border-slate-400'}`;
-  const msg: Record<string, string> = ar ? {
-    targetUsername: 'أدخل اسم المستخدم.',
-    targetDepartment: 'أدخل قسم المستخدم.',
-    requestNumber: 'أدخل رقم الطلب.',
-    requestDate: 'أدخل تاريخ الطلب (لا يكون بعد اليوم).',
-  } : {
-    targetUsername: 'Enter the username.',
-    targetDepartment: "Enter the user's department.",
-    requestNumber: 'Enter the request number.',
-    requestDate: 'Enter the request date (not after today).',
-  };
-  const field = (key: keyof typeof values, label: string, opts: { req?: boolean; type?: string; placeholder?: string; list?: string; dir?: 'ltr'; wide?: boolean; area?: boolean } = {}) => {
-    const bad = errors.includes(key);
-    const id = `ur-${key}`;
-    return (
-      <div className={opts.wide ? 'sm:col-span-2' : ''}>
-        <label htmlFor={id} className="block text-xs font-bold text-slate-800 mb-1">
-          {label}{opts.req && <span className="text-rose-700" aria-hidden="true"> *</span>}
-        </label>
-        {opts.area ? (
-          <textarea id={id} rows={2} value={values[key]} onChange={e => onChange(key, e.target.value)} className={inputCls(bad)} placeholder={opts.placeholder} />
-        ) : (
-          <input id={id} type={opts.type || 'text'} value={values[key]} onChange={e => onChange(key, e.target.value)}
-            required={opts.req} aria-required={opts.req || undefined} aria-invalid={bad || undefined} aria-describedby={bad ? `${id}-err` : undefined}
-            list={opts.list} dir={opts.dir} max={opts.type === 'date' ? max : undefined} placeholder={opts.placeholder} autoComplete="off"
-            className={inputCls(bad)} />
-        )}
-        {bad && <p id={`${id}-err`} className="mt-1 text-xs font-semibold text-rose-700">{msg[key]}</p>}
-      </div>
-    );
-  };
-  return (
-    <div className="space-y-3 pt-1">
-      {required && (
-        <p className="text-xs text-emerald-950">
-          {ar ? 'الحقول المعلَّمة بـ * مطلوبة لطلبات الإنشاء والإيقاف وتعديل الصلاحيات.' : 'Fields marked * are required to create, suspend or change a user.'}
-        </p>
-      )}
-      {errors.length > 0 && (
-        <div role="alert" className="text-xs font-semibold text-rose-800 bg-rose-50 border border-rose-300 rounded-lg px-3 py-2">
-          {ar ? 'أكمل بيانات الطلب قبل المتابعة.' : 'Complete the request details before continuing.'}
-        </div>
-      )}
-      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-        {field('targetUsername', ar ? 'اسم المستخدم' : 'Username', { req: required, dir: 'ltr', placeholder: 'e.g. a.hassan' })}
-        {field('targetFullName', ar ? 'الاسم الكامل للموظف' : 'Employee full name')}
-        {field('targetDepartment', ar ? 'قسم المستخدم' : "User's department", { req: required, list: 'ur-departments' })}
-        {field('requestNumber', ar ? 'رقم الطلب' : 'Request number', { req: required })}
-        {field('requestDate', ar ? 'تاريخ الطلب' : 'Request date', { req: required, type: 'date' })}
-        {showPermissions && field('roleOrPermissions', ar ? 'الصلاحيات المطلوبة' : 'Requested permissions')}
-        {field('businessJustification', ar ? 'ملاحظات / سبب الطلب' : 'Notes / reason', { wide: true, area: true })}
-      </div>
-      <datalist id="ur-departments">{departments.map(d => <option key={d} value={d} />)}</datalist>
     </div>
   );
 }

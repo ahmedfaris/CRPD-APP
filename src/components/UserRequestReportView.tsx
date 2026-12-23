@@ -7,8 +7,8 @@ import { apiFetch } from '../utils/api';
 import { USER_REQUEST_ACTION_LIST, userRequestActionLabel } from '../utils/userRequests';
 
 interface Row {
-  id: string; ticketNo: string; username: string; fullName: string; department: string; action: string;
-  requestNumber: string; requestDate: string; date: string; status: string; stage: string; requesterName: string;
+  id: string; ticketNo: string; rowKey?: string; username: string; fullName: string; department: string; action: string;
+  permissions?: string; requestNumber: string; requestDate: string; date: string; status: string; stage: string; requesterName: string;
 }
 interface Report {
   from: string | null; to: string | null; total: number; completed: number; open: number;
@@ -212,8 +212,8 @@ export function UserRequestReportView({ onSelectTicket }: { onSelectTicket: (id:
                   </thead>
                   <tbody>
                     {report.rows.map(r => (
-                      <tr key={r.id} className="border-b border-slate-200 align-top">
-                        <td className="px-3 py-2"><span dir="ltr" className="font-semibold text-slate-900 break-all">{r.username || '—'}</span>{r.fullName && <div className="text-xs text-slate-700">{r.fullName}</div>}</td>
+                      <tr key={r.rowKey || r.id} className="border-b border-slate-200 align-top">
+                        <td className="px-3 py-2"><span dir="ltr" className="font-semibold text-slate-900 break-all">{r.username || (r.fullName ? '' : '—')}</span>{r.fullName && <div className="text-xs font-semibold text-slate-800">{r.fullName}</div>}</td>
                         <td className="px-3 py-2 text-slate-900">{r.department || '—'}</td>
                         <td className="px-3 py-2 text-slate-900">{actionLabel(r.action)}{r.requestNumber && <div className="text-xs text-slate-700">{tr('رقم الطلب', 'Request no.')}: {r.requestNumber}</div>}</td>
                         <td className="px-3 py-2 text-slate-900 whitespace-nowrap" dir="ltr">{r.date || '—'}</td>

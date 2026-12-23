@@ -52,6 +52,7 @@ export interface CreateTicketInput {
     requestDate?: string;   // date of the official request (YYYY-MM-DD)
     roleOrPermissions?: string;
     businessJustification?: string;
+    users?: Array<{ fullName?: string; username?: string; directorate?: string; department?: string; division?: string; permissions?: string }>;
   };
   hardwareDetails?: {
     deviceId?: string | number;

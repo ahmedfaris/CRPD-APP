@@ -415,6 +415,16 @@ export interface TicketAttachment {
   uploadedBy: string;
 }
 
+/** One nominated person inside a user-account request (an official book may name many). */
+export interface UserRequestEntryType {
+  fullName?: string;
+  username?: string;
+  directorate?: string; // الدائرة
+  department?: string;   // القسم
+  division?: string;     // الشعبة
+  permissions?: string;  // الصلاحيات المطلوبة
+}
+
 export interface Ticket {
   id: string; // e.g. TCK-2026-1042
   ticketNo: string; // Formatted ticket number
@@ -435,6 +445,8 @@ export interface Ticket {
     requestDate?: string;   // date of the official request (YYYY-MM-DD)
     roleOrPermissions?: string;
     businessJustification?: string;
+    /** One or more nominated people (an official book may name many). */
+    users?: UserRequestEntryType[];
   };
   hardwareDetails?: {
     deviceId?: string | number;
