@@ -53,25 +53,6 @@ export function isValidIsoDate(s: unknown): boolean {
   return !isNaN(d.getTime()) && d.toISOString().slice(0, 10) === s;
 }
 
-export interface UserRequestInfo {
-  targetUsername?: string;
-  targetDepartment?: string;
-  requestNumber?: string;
-  requestDate?: string;
-}
-
-/** Returns the names of the missing or invalid fields (empty when the request is complete). */
-export function missingUserRequestFields(action: string | undefined, d: UserRequestInfo | undefined | null, today?: string): string[] {
-  if (!action || !ACTIONS_NEEDING_REQUEST_INFO.has(action)) return [];
-  const v = d || {};
-  const missing: string[] = [];
-  if (!String(v.targetUsername || '').trim()) missing.push('targetUsername');
-  if (!String(v.targetDepartment || '').trim()) missing.push('targetDepartment');
-  if (!String(v.requestNumber || '').trim()) missing.push('requestNumber');
-  if (!isValidIsoDate(v.requestDate) || (today && String(v.requestDate) > today)) missing.push('requestDate');
-  return missing;
-}
-
 // ---------------------------------------------------------------------------------------
 // Multiple nominated users in one request (an official book often lists many people).
 // Each entry is one person; the request number and date stay at the ticket level.
@@ -157,4 +138,20 @@ export function validateUserRequestList(
 /** A short one-line location from an entry's directorate / department / division. */
 export function entryLocation(e: UserRequestEntry, sep = ' / '): string {
   return [e.directorate, e.department, e.division].map(str).filter(Boolean).join(sep);
+}
+
+/**
+ * Missing or invalid fields of a form that names one person (opening a ticket from the archive),
+ * under the same rules as a request that names several.
+ */
+export function missingSingleUserFields(
+  action: string | undefined,
+  d: { targetFullName?: string; targetUsername?: string; targetDepartment?: string; requestNumber?: string; requestDate?: string },
+  today?: string,
+): string[] {
+  if (!action || !ACTIONS_NEEDING_REQUEST_INFO.has(action)) return [];
+  const person = missingEntryFields(action, { fullName: d.targetFullName, username: d.targetUsername, department: d.targetDepartment });
+  const names: Record<string, string> = { fullName: 'targetFullName', username: 'targetUsername', department: 'targetDepartment' };
+  const entry: UserRequestEntry = { fullName: 'x' };
+  return [...person.map(f => names[f]), ...validateUserRequestList(action, d, [entry], today).ticket];
 }

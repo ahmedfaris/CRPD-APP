@@ -6,15 +6,84 @@ import { db } from '../../db/index.ts';
 import { userSessions } from '../../db/schema.ts';
 import { desc, eq } from 'drizzle-orm';
 
+import { isLogLevel, normalizeSeqUrl, seqStatus, testSeq } from '../utils/seqSink.ts';
+import { readSerilogSettings, saveSerilogSettings } from '../services/serilogSettings.ts';
+import { getEffectivePermissions } from '../../middleware/auth.ts';
+
 const router = Router();
 
-// Middleware: Require Admin
-const requireAdmin = (req: AuthRequest, res: any, next: any) => {
-  if (req.user?.role !== 'Admin' && req.user?.email !== 'admin@system.local') {
+// Middleware: Require Admin (the current role in the database, not the one in the token)
+const requireAdmin = async (req: AuthRequest, res: any, next: any) => {
+  try {
+    const eff = await getEffectivePermissions(req.user?.uid);
+    if (eff && eff.permissions.includes('*')) return next();
     return res.status(403).json({ error: 'Requires Administrator privileges' });
+  } catch {
+    return res.status(500).json({ error: 'Permission check failed' });
   }
-  next();
 };
+
+// ---- Serilog server (Seq) connection. The API key is accepted but never sent back.
+const publicSerilog = async () => {
+  const { config, source } = await readSerilogSettings();
+  return { enabled: config.enabled, url: config.url, minLevel: config.minLevel, hasApiKey: Boolean(config.apiKey), source, status: seqStatus() };
+};
+
+router.get('/serilog', requireAuth, requireAdmin, async (_req: AuthRequest, res) => {
+  try {
+    res.json({ success: true, data: await publicSerilog() });
+  } catch (error: any) {
+    logger.error('Failed to read the Serilog connection: {Error}', { Error: error.message });
+    res.status(500).json({ success: false, error: 'Failed to load the Serilog connection' });
+  }
+});
+
+/**
+ * The key to use: a typed key, no key (clearApiKey), or the saved one. The saved key is only used
+ * with the address it was saved for, so it cannot be sent to another server.
+ */
+async function resolveApiKey(body: any, url: string): Promise<string> {
+  const typed = typeof body?.apiKey === 'string' ? body.apiKey.trim() : '';
+  if (/[^\x21-\x7e]/.test(typed) || typed.length > 200) throw new Error('مفتاح API غير صالح / The API key is not valid');
+  if (typed) return typed;
+  if (body?.clearApiKey === true) return '';
+  const { config } = await readSerilogSettings();
+  return config.url === url ? config.apiKey : '';
+}
+
+router.put('/serilog', requireAuth, requireAdmin, async (req: AuthRequest, res) => {
+  let next;
+  try {
+    const enabled = req.body?.enabled !== false;
+    const hasUrl = String(req.body?.url ?? '').trim() !== '';
+    const url = hasUrl || enabled ? normalizeSeqUrl(req.body?.url) : '';
+    const minLevel = req.body?.minLevel ?? 'Information';
+    if (!isLogLevel(minLevel)) throw new Error('Unknown log level');
+    next = { enabled, url, minLevel, apiKey: await resolveApiKey(req.body, url) };
+  } catch (error: any) {
+    return res.status(400).json({ success: false, error: error.message });
+  }
+  try {
+    await saveSerilogSettings(next);
+    logger.information('Serilog connection updated by {User}: {Url}', { User: req.user?.email, Url: next.url, Enabled: next.enabled, MinLevel: next.minLevel, Action: 'SerilogSettingsUpdated', Subsystem: 'LoggingService' });
+    res.json({ success: true, data: await publicSerilog() });
+  } catch (error: any) {
+    logger.error('Failed to save the Serilog connection: {Error}', { Error: error.message });
+    res.status(500).json({ success: false, error: 'Failed to save the Serilog connection' });
+  }
+});
+
+// Tests the typed values without saving them.
+router.post('/serilog/test', requireAuth, requireAdmin, async (req: AuthRequest, res) => {
+  try {
+    const url = normalizeSeqUrl(req.body?.url);
+    const apiKey = await resolveApiKey(req.body, url);
+    const result = await testSeq({ url, apiKey }, req.user?.email || 'Admin');
+    res.json({ success: true, data: result });
+  } catch (error: any) {
+    res.status(400).json({ success: false, error: error.message });
+  }
+});
 
 /**
  * GET /api/system/serilog-logs

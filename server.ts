@@ -23,7 +23,11 @@ import ticketArchiveRoutes from './src/server/routes/ticketArchiveRoutes.ts';
 import notificationRoutes from './src/server/routes/notificationRoutes.ts';
 import assetTypeRoutes from './src/server/routes/assetTypeRoutes.ts';
 import lasRoutes, { initLas, lasAgentRouter } from './src/server/las/index.ts';
+import ticketStageRoutes from './src/server/routes/ticketStageRoutes.ts';
 import { requireAuth } from './src/middleware/auth.ts';
+import { logger } from './src/server/utils/logger.ts';
+import { operationLog } from './src/server/utils/operationLog.ts';
+import { applySerilogSettings } from './src/server/services/serilogSettings.ts';
 import { SESSION_COOKIE_NAME } from './src/server/services/sessionManager.ts';
 import { setSafeFileHeaders } from './src/server/utils/safeFile.ts';
 import { requireTicketFolderAccess } from './src/server/utils/ticketAccess.ts';
@@ -46,6 +50,11 @@ async function startServer() {
     await NotificationService.seedInitialNotificationsIfEmpty();
   } catch (err) {
     console.warn('Database initialization / seed notice:', err);
+  }
+  try {
+    await applySerilogSettings();
+  } catch (err) {
+    console.warn('Serilog connection notice:', err);
   }
   // The letters archive starts on its own, so a problem above never leaves it on old tables or
   // folders (it creates its tables and moves old records to cabinets).
@@ -98,6 +107,7 @@ async function startServer() {
     origin: (origin, cb) => cb(null, !origin || allowedOrigins.has(origin) ? (origin || false) : false),
   }));
   app.use(cookieParser());
+  app.use('/api', operationLog); // before body parsing, so rejected bodies are logged too
 
   // Large JSON bodies (base64 uploads, up to 50 MB) are only read for signed-in callers; anonymous
   // requests (login, 2FA) are limited to 1 MB so they cannot tie up the server.
@@ -133,6 +143,7 @@ async function startServer() {
   app.use("/api/database", databaseRoutes);
   app.use("/api/system", systemRoutes);
   app.use("/api/tickets", ticketRoutes);
+  app.use("/api/ticket-stages", ticketStageRoutes);
   app.use("/api/devices", deviceRoutes);
   app.use("/api/maintenance", maintenanceRoutes);
   app.use("/api/assets", assetRoutes);
@@ -156,7 +167,7 @@ async function startServer() {
     // Malformed or oversized request bodies are the caller's mistake, not a server failure.
     if (err?.type === 'entity.parse.failed') return res.status(400).json({ error: 'The request body is not valid JSON.', code: 'BAD_JSON' });
     if (err?.type === 'entity.too.large') return res.status(413).json({ error: 'The request is too large.', code: 'TOO_LARGE' });
-    console.error('Unhandled API Error:', err);
+    logger.error('Unhandled API error on {Method} {Path}: {Error}', { Method: req.method, Path: req.path, Error: err?.message, Stack: err?.stack });
     // Internal details stay in the server log.
     res.status(500).json({
       error: 'An internal server error occurred.',

@@ -1,5 +1,7 @@
 import { createContext, useContext, useState, useEffect, ReactNode, useMemo, useCallback } from 'react';
 import { useAuth } from './AuthContext';
+import { useLanguage } from './LanguageContext';
+import { DEFAULT_STAGES, pickLanguage } from '../utils/ticketStages';
 import { 
   Ticket, 
   TicketPriority, 
@@ -11,6 +13,7 @@ import {
   ApplicationUser,
   TicketType,
   TicketStage,
+  TicketStageDef,
   PriorityStars,
   AssignedSupportTeam,
   SupportedInformationSystem,
@@ -78,6 +81,10 @@ interface TicketContextType {
   systemSettings: SystemSettings;
   isLoadingTickets: boolean;
   refreshTickets: () => Promise<void>;
+  /** Progress stages in order (the Kanban columns). */
+  stages: TicketStageDef[];
+  /** Add, change, reorder or delete stages (system administrators). `path` is relative to /api/ticket-stages. */
+  changeStages: (method: 'POST' | 'PUT' | 'DELETE', path: string, body?: unknown) => Promise<{ success: boolean; error?: string }>;
   createTicket: (data: CreateTicketInput, user: ApplicationUser) => Promise<Ticket>;
   deleteTicket: (ticketId: string, actor: ApplicationUser) => Promise<void>;
   updateTicketStatus: (ticketId: string, newStatus: TicketStatus, actor: ApplicationUser) => Promise<void>;
@@ -160,6 +167,7 @@ const getAuthHeaders = (actor?: ApplicationUser): Record<string, string> => {
 
 export function TicketProvider({ children }: { children: ReactNode }) {
   const { currentUser, isAuthenticated } = useAuth();
+  const { language } = useLanguage();
 
   const [tickets, setTickets] = useState<Ticket[]>(() => {
     try {
@@ -200,6 +208,7 @@ export function TicketProvider({ children }: { children: ReactNode }) {
     return DEFAULT_SYSTEM_SETTINGS;
   });
 
+  const [stages, setStages] = useState<TicketStageDef[]>(DEFAULT_STAGES);
   const [isLoadingTickets, setIsLoadingTickets] = useState<boolean>(false);
 
   useEffect(() => {
@@ -232,10 +241,11 @@ export function TicketProvider({ children }: { children: ReactNode }) {
       setIsLoadingTickets(true);
       const headers = getAuthHeaders(currentUser || undefined);
 
-      const [ticketsRes, teamsRes, settingsRes] = await Promise.allSettled([
+      const [ticketsRes, teamsRes, settingsRes, stagesRes] = await Promise.allSettled([
         fetch('/api/tickets', { headers }),
         fetch('/api/tickets/teams', { headers }),
-        fetch('/api/tickets/settings', { headers })
+        fetch('/api/tickets/settings', { headers }),
+        fetch('/api/ticket-stages', { headers })
       ]);
 
       if (ticketsRes.status === 'fulfilled' && ticketsRes.value.ok) {
@@ -247,6 +257,11 @@ export function TicketProvider({ children }: { children: ReactNode }) {
             localStorage.setItem(TICKETS_STORAGE_KEY, JSON.stringify(cleanTickets));
           } catch (_) {}
         }
+      }
+
+      if (stagesRes.status === 'fulfilled' && stagesRes.value.ok) {
+        const stJson = await stagesRes.value.json();
+        if (Array.isArray(stJson.data) && stJson.data.length > 0) setStages(stJson.data);
       }
 
       if (teamsRes.status === 'fulfilled' && teamsRes.value.ok) {
@@ -584,6 +599,20 @@ export function TicketProvider({ children }: { children: ReactNode }) {
     }
   };
 
+  const changeStages: TicketContextType['changeStages'] = async (method, path, body) => {
+    try {
+      const res = await fetch(`/api/ticket-stages${path}`, {
+        method, headers: getAuthHeaders(currentUser || undefined), body: body === undefined ? undefined : JSON.stringify(body),
+      });
+      const json = await res.json().catch(() => ({}));
+      if (!res.ok) return { success: false, error: json.error || `HTTP ${res.status}` };
+      setStages(json.data);
+      return { success: true };
+    } catch (err: any) {
+      return { success: false, error: err?.message || 'Network error' };
+    }
+  };
+
   const updateTicketStage = async (ticketId: string, newStage: TicketStage, actor: ApplicationUser) => {
     const now = new Date().toISOString();
     let oldStage = 'New';
@@ -593,16 +622,10 @@ export function TicketProvider({ children }: { children: ReactNode }) {
         if (t.id !== ticketId && t.ticketNo !== ticketId) return t;
         oldStage = t.stage;
         
-        let newStatus: TicketStatus = t.status;
-        if (newStage === 'New') newStatus = 'New';
-        else if (newStage === 'Triaged') newStatus = 'Open';
-        else if (newStage === 'In Progress') newStatus = 'In Progress';
-        else if (newStage === 'Pending Review') newStatus = 'Pending Customer';
-        else if (newStage === 'Resolved') newStatus = 'Resolved';
-        else if (newStage === 'Closed') newStatus = 'Closed';
-
-        const resolvedAt = newStage === 'Resolved' && !t.resolvedAt ? now : t.resolvedAt;
-        const closedAt = newStage === 'Closed' && !t.closedAt ? now : t.closedAt;
+        const newStatus: TicketStatus = stages.find(x => x.key === newStage)?.status || t.status;
+        const finished = newStatus === 'Resolved' || newStatus === 'Closed';
+        const resolvedAt = !finished ? undefined : (newStatus === 'Resolved' ? t.resolvedAt || now : t.resolvedAt);
+        const closedAt = newStatus === 'Closed' ? t.closedAt || now : undefined;
 
         return {
           ...t,
@@ -635,13 +658,16 @@ export function TicketProvider({ children }: { children: ReactNode }) {
 
     try {
       const headers = getAuthHeaders(actor);
-      await fetch(`/api/tickets/${ticketId}`, {
+      const res = await fetch(`/api/tickets/${ticketId}`, {
         method: 'PUT',
         headers,
         body: JSON.stringify({ stage: newStage, actor }),
       });
-    } catch (err) {
-      console.warn('Database sync for updateTicketStage notice:', err);
+      if (!res.ok) throw new Error((await res.json().catch(() => ({}))).error || `HTTP ${res.status}`);
+    } catch (err: any) {
+      // Not saved: say so and show the stored stage again.
+      await fetchBackendData();
+      alert((language === 'ar' ? 'لم تُنقل التذكرة: ' : 'The ticket was not moved: ') + pickLanguage(err?.message, language));
     }
   };
 
@@ -960,6 +986,8 @@ export function TicketProvider({ children }: { children: ReactNode }) {
         systemSettings,
         isLoadingTickets,
         refreshTickets,
+        stages,
+        changeStages,
         createTicket,
         deleteTicket,
         updateTicketStatus,

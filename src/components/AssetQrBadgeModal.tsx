@@ -65,36 +65,36 @@ export const AssetQrBadgeModal: React.FC<AssetQrBadgeModalProps> = ({ device, on
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/85 backdrop-blur-md animate-fadeIn">
+    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-md animate-fadeIn">
       <div 
-        className="bg-slate-900 border border-slate-700/90 rounded-2xl w-full max-w-md shadow-2xl overflow-hidden flex flex-col"
+        className="bg-white border border-slate-200 rounded-2xl w-full max-w-md shadow-2xl overflow-hidden flex flex-col"
         dir={dir}
       >
         {/* HEADER */}
-        <div className="flex items-center justify-between p-4 border-b border-slate-800 bg-slate-950/60">
+        <div className="flex items-center justify-between p-4 border-b border-slate-200 bg-slate-100">
           <div className="flex items-center space-x-2.5">
-            <div className="w-8 h-8 rounded-lg bg-cyan-600/20 border border-cyan-500/30 flex items-center justify-center text-cyan-400">
+            <div className="w-8 h-8 rounded-lg bg-cyan-100 border border-cyan-300 flex items-center justify-center text-cyan-700">
               <QrCodeIcon className="w-4 h-4 mx-0.5" />
             </div>
             <div>
-              <h3 className="text-sm font-bold text-white">
+              <h3 className="text-sm font-bold text-slate-900">
                 {language === 'ar' ? 'ملصق كود الأصل (Asset QR Tag)' : 'Asset Tag & QR Sticker'}
               </h3>
-              <p className="text-[11px] text-slate-400">
+              <p className="text-[11px] text-slate-600">
                 {device.deviceCode} • {device.brand} {device.model}
               </p>
             </div>
           </div>
           <button
             onClick={onClose}
-            className="p-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-slate-800 transition cursor-pointer"
+            className="p-1.5 rounded-lg text-slate-600 hover:text-slate-900 hover:bg-slate-100 transition cursor-pointer"
           >
             <X className="w-4 h-4" />
           </button>
         </div>
 
         {/* STICKER PREVIEW (PRINTABLE BADGE) */}
-        <div className="p-6 flex flex-col items-center justify-center bg-slate-950/40">
+        <div className="p-6 flex flex-col items-center justify-center bg-slate-100">
           <div 
             id="printable-asset-tag"
             className="bg-white text-slate-900 p-5 rounded-2xl border-2 border-slate-300 shadow-xl w-full max-w-[280px] flex flex-col items-center text-center space-y-3"
@@ -118,7 +118,7 @@ export const AssetQrBadgeModal: React.FC<AssetQrBadgeModalProps> = ({ device, on
                   className="w-44 h-44 object-contain"
                 />
               ) : (
-                <div className="w-44 h-44 flex items-center justify-center text-slate-400">
+                <div className="w-44 h-44 flex items-center justify-center text-slate-600">
                   <QrCodeIcon className="w-10 h-10 animate-pulse" />
                 </div>
               )}
@@ -132,7 +132,7 @@ export const AssetQrBadgeModal: React.FC<AssetQrBadgeModalProps> = ({ device, on
               <div className="text-xs font-bold text-slate-800 truncate">
                 {device.brand} {device.model}
               </div>
-              <div className="text-[11px] text-slate-600 flex items-center justify-center gap-1">
+              <div className="text-[11px] text-slate-400 flex items-center justify-center gap-1">
                 <span>{device.department}</span>
               </div>
               {device.serialNumber && (
@@ -145,13 +145,13 @@ export const AssetQrBadgeModal: React.FC<AssetQrBadgeModalProps> = ({ device, on
         </div>
 
         {/* FOOTER ACTIONS */}
-        <div className="p-4 border-t border-slate-800 bg-slate-950/60 flex items-center justify-between gap-2">
+        <div className="p-4 border-t border-slate-200 bg-slate-100 flex items-center justify-between gap-2">
           <button
             type="button"
             onClick={handleCopyCode}
-            className="px-3 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300 font-semibold text-xs border border-slate-700 transition flex items-center gap-1.5 cursor-pointer"
+            className="px-3 py-2 rounded-xl bg-white hover:bg-slate-200 text-slate-700 font-semibold text-xs border border-slate-300 transition flex items-center gap-1.5 cursor-pointer"
           >
-            {copied ? <Check className="w-3.5 h-3.5 text-emerald-400" /> : <Copy className="w-3.5 h-3.5" />}
+            {copied ? <Check className="w-3.5 h-3.5 text-emerald-700" /> : <Copy className="w-3.5 h-3.5" />}
             <span>{copied ? (language === 'ar' ? 'تم النسخ!' : 'Copied!') : device.deviceCode}</span>
           </button>
 
@@ -159,7 +159,7 @@ export const AssetQrBadgeModal: React.FC<AssetQrBadgeModalProps> = ({ device, on
             <button
               type="button"
               onClick={handleDownload}
-              className="px-3 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 font-semibold text-xs border border-slate-700 transition flex items-center gap-1.5 cursor-pointer"
+              className="px-3 py-2 rounded-xl bg-white hover:bg-slate-200 text-slate-800 font-semibold text-xs border border-slate-300 transition flex items-center gap-1.5 cursor-pointer"
               title="Download QR Image"
             >
               <Download className="w-3.5 h-3.5 mx-0.5" />

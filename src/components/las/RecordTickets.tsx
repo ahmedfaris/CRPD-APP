@@ -2,7 +2,7 @@
 import React, { useEffect, useState } from 'react';
 import { Ticket } from 'lucide-react';
 import { useLas, las, Field, Btn, Notice, Section, Modal, inputCls } from './ui';
-import { USER_REQUEST_ACTION_LIST, ACTIONS_NEEDING_REQUEST_INFO, userRequestActionLabel, missingUserRequestFields } from '../../utils/userRequests';
+import { USER_REQUEST_ACTION_LIST, ACTIONS_NEEDING_REQUEST_INFO, userRequestActionLabel, ACTIONS_NEEDING_USERNAME, missingSingleUserFields } from '../../utils/userRequests';
 
 const TYPES: Array<[string, string, string]> = [
   ['User Request', 'طلب مستخدم وصلاحيات', 'User account request'],
@@ -16,7 +16,7 @@ const SYSTEMS: Array<[string, string]> = [
 ];
 const PRIORITIES: Array<[string, string]> = [['Low', 'منخفضة'], ['Medium', 'متوسطة'], ['High', 'عالية'], ['Critical', 'حرجة']];
 const STATUS_AR: Record<string, string> = { New: 'جديدة', Open: 'مفتوحة', 'In Progress': 'قيد التنفيذ', 'Pending Customer': 'بانتظار المستخدم', Resolved: 'محلولة', Closed: 'مغلقة' };
-const FIELD_AR: Record<string, string> = { targetUsername: 'اسم المستخدم', targetDepartment: 'القسم', requestNumber: 'رقم الطلب', requestDate: 'تاريخ الطلب' };
+const FIELD_AR: Record<string, string> = { targetFullName: 'الاسم الكامل', targetUsername: 'اسم المستخدم', targetDepartment: 'القسم', requestNumber: 'رقم الطلب', requestDate: 'تاريخ الطلب' };
 
 export function RecordTickets({ l, autoOpen, onCreated }: { l: any; autoOpen?: boolean; onCreated: (msg: string) => void }) {
   const { tr, ar, fmtDate, announce } = useLas();
@@ -67,7 +67,7 @@ function TicketForm({ l, hasScan, onClose, onDone }: { l: any; hasScan: boolean;
     e.preventDefault();
     if (!v.title.trim()) { setErr(tr('اكتب عنوان التذكرة.', 'Enter the ticket title.')); return; }
     if (isUser) {
-      const missing = missingUserRequestFields(v.userRequestAction, v, me.today);
+      const missing = missingSingleUserFields(v.userRequestAction, v, me.today);
       setBad(missing);
       if (missing.length) { setErr(tr(`أكمل: ${missing.map(m => FIELD_AR[m] || m).join('، ')}.`, `Complete: ${missing.join(', ')}.`)); document.getElementById(`tk-${missing[0]}`)?.focus(); return; }
     }
@@ -108,8 +108,8 @@ function TicketForm({ l, hasScan, onClose, onDone }: { l: any; hasScan: boolean;
             <legend className="px-1 text-sm font-semibold">{tr('تفاصيل طلب المستخدم', 'User request details')}</legend>
             <Field label={tr('الإجراء المطلوب', 'Requested action')} required>{(p) => <select {...p} value={v.userRequestAction} onChange={e => set({ userRequestAction: e.target.value })} className={inputCls}>{USER_REQUEST_ACTION_LIST.map(a => <option key={a} value={a}>{userRequestActionLabel(a, ar ? 'ar' : 'en')}</option>)}</select>}</Field>
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-              {inp('targetFullName', tr('الاسم الكامل', 'Full name'), false, { maxLength: 200 })}
-              {inp('targetUsername', tr('اسم المستخدم', 'Username'), needs, { maxLength: 120, dir: 'ltr' })}
+              {inp('targetFullName', tr('الاسم الكامل', 'Full name'), needs, { maxLength: 200 })}
+              {inp('targetUsername', tr('اسم المستخدم', 'Username'), ACTIONS_NEEDING_USERNAME.has(v.userRequestAction), { maxLength: 120, dir: 'ltr' })}
               {inp('targetDepartment', tr('القسم', 'Department'), needs, { maxLength: 200 })}
               {inp('requestNumber', tr('رقم الطلب الرسمي', 'Official request number'), needs, { maxLength: 60 })}
               {inp('requestDate', tr('تاريخ الطلب', 'Request date'), needs, { type: 'date', max: me.today })}

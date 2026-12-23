@@ -7,6 +7,7 @@ import { db } from '../../db/index.ts';
 import { electronicDevices, assetTypes } from '../../db/schema.ts';
 import { eq, desc, ilike, or } from 'drizzle-orm';
 import { logger } from '../utils/logger.ts';
+import { MAX_BULK_ASSETS, MAX_SERIAL_LENGTH, findSerialConflicts, normalizeName, normalizeSerial, repeatedSerials } from '../../utils/serials.ts';
 import path from 'path';
 import fs from 'fs';
 import { setSafeFileHeaders } from '../utils/safeFile.ts';
@@ -234,8 +235,93 @@ async function resolveDeviceType(value: unknown) {
   return all.find(t => t.codePrefix.toUpperCase() === prefix) || null;
 }
 
+// Serial checks and code numbering read the table and then insert, so device writes run one at a
+// time: two requests sent together cannot register the same serial.
+let deviceWrites: Promise<unknown> = Promise.resolve();
+function oneAtATime<T>(work: () => Promise<T>): Promise<T> {
+  const run = deviceWrites.then(work, work);
+  deviceWrites = run.catch(() => undefined);
+  return run;
+}
+
+/** 409 body when a serial already belongs to an asset of the same type and model; otherwise null. */
+async function serialConflict(type: string, model: string, serials: string[], exceptId?: number) {
+  const wanted = serials.filter(s => normalizeSerial(s));
+  if (wanted.length === 0) return null;
+  const all = await db.select({
+    id: electronicDevices.id, deviceCode: electronicDevices.deviceCode, deviceType: electronicDevices.deviceType,
+    model: electronicDevices.model, serialNumber: electronicDevices.serialNumber,
+  }).from(electronicDevices);
+  const conflicts = findSerialConflicts(all, type, model, wanted, exceptId);
+  if (conflicts.length === 0) return null;
+  const list = conflicts.map(c => `${c.serial} (${c.device.deviceCode})`).join(', ');
+  return {
+    error: `السيريال مسجل مسبقاً لأصل من نفس النوع والموديل / Serial already registered for the same type and model: ${list}`,
+    code: 'DUPLICATE_SERIAL',
+    conflicts: conflicts.map(c => ({ serial: c.serial, deviceCode: c.device.deviceCode })),
+  };
+}
+
+/** Column values of a new device from a request body whose type was already resolved. */
+function newDeviceValues(body: any, deviceCode: string) {
+  const today = new Date().toISOString().split('T')[0];
+  return {
+    deviceCode,
+    category: body.category,
+    deviceType: body.deviceType,
+    brand: body.brand,
+    model: body.model,
+    serialNumber: String(body.serialNumber ?? '').trim() || null,
+    dateOfPurchase: body.dateOfPurchase || today,
+    warrantyStartDate: body.warrantyStartDate || body.dateOfPurchase || today,
+    warrantyPeriod: body.warrantyPeriod || '24 Months',
+    department: body.department,
+    departmentAr: body.departmentAr || null,
+    organization: body.organization || null,
+    directorate: body.directorate || null,
+    division: body.division || null,
+    status: body.status || 'Operational',
+    ipAddress: body.ipAddress || null,
+    macAddress: body.macAddress || null,
+    location: body.location || null,
+    assignedEmployee: body.assignedEmployee || null,
+    departmentHistory: body.departmentHistory || [],
+    maintenanceHistory: body.maintenanceHistory || [],
+    notes: body.notes || null,
+    purchaseReceipt: body.purchaseReceipt || null,
+  };
+}
+
+/** Create the archive folder of a new device and store its path. Returns the stored device. */
+async function attachDeviceFolder(created: any) {
+  try {
+    const folder = await createOrUpdateDeviceFolder(created);
+    const [data] = await db.update(electronicDevices).set({
+      organization: folder.hierarchy.organization,
+      directorate: folder.hierarchy.directorate,
+      division: folder.hierarchy.division || null,
+      folderPath: folder.relativePath,
+      folderHierarchy: folder.hierarchy as any
+    }).where(eq(electronicDevices.id, created.id)).returning();
+    return { data, folder };
+  } catch (e: any) {
+    logger.warning('Asset folder could not be created for {DeviceCode}: {Error}', { DeviceCode: created.deviceCode, Error: e?.message });
+    return { data: created, folder: undefined };
+  }
+}
+
+/** Ordinary users may only register devices for their own department. */
+async function mayRegisterFor(req: AuthRequest, body: any): Promise<boolean> {
+  const access = await getDeviceAccess(req);
+  if (access.canManage) return true;
+  const own = (access.department || '').trim().toLowerCase();
+  const requested = String(body.department || '').trim().toLowerCase();
+  const requestedAr = String(body.departmentAr || '').trim().toLowerCase();
+  return !!own && (requested === own || requestedAr === own);
+}
+
 // POST /api/devices - Register new device
-router.post('/', requireAuth, async (req: AuthRequest, res) => {
+router.post('/', requireAuth, (req: AuthRequest, res) => oneAtATime(async () => {
   try {
     const body = { ...req.body };
     if (!body.deviceType || !body.brand || !body.model || !body.department) {
@@ -249,22 +335,16 @@ router.post('/', requireAuth, async (req: AuthRequest, res) => {
     body.deviceType = assetType.key;
     body.category = assetType.category;
 
-    // Ordinary users may only register devices for their own department.
-    const access = await getDeviceAccess(req);
-    if (!access.canManage) {
-      const own = (access.department || '').trim().toLowerCase();
-      const requested = String(body.department || '').trim().toLowerCase();
-      const requestedAr = String(body.departmentAr || '').trim().toLowerCase();
-      if (!own || (requested !== own && requestedAr !== own)) {
-        return forbid(res, 'register assets for another department');
-      }
-    }
+    if (!(await mayRegisterFor(req, body))) return forbid(res, 'register assets for another department');
+
+    const clashing = await serialConflict(body.deviceType, body.model, [String(body.serialNumber ?? '')]);
+    if (clashing) return res.status(409).json(clashing);
 
     const effectiveDept = body.department || req.user?.department || 'Information Technology';
     // Standard-format codes (e.g. "PC-004") sent by the form are only a preview: the server
     // always allocates those itself. Any other non-placeholder value is a custom code.
     const requestedCode = String(body.deviceCode || '').trim();
-    const isAutoFormat = /^[A-Z]{2,4}-\d+$/i.test(requestedCode);
+    const isAutoFormat = /^[A-Z][A-Z0-9]{1,3}-\d+$/i.test(requestedCode);
     const customCode = requestedCode && !isAutoFormat && !requestedCode.startsWith('DEV-') && !requestedCode.includes('XXX')
       ? requestedCode
       : null;
@@ -280,31 +360,7 @@ router.post('/', requireAuth, async (req: AuthRequest, res) => {
     for (let attempt = 0; attempt < 5 && !created; attempt++) {
       const generatedCode = customCode || await generateNextDeviceCode(effectiveDept, body.deviceType, body.category);
       try {
-        [created] = await db.insert(electronicDevices).values({
-      deviceCode: generatedCode,
-      category: body.category,
-      deviceType: body.deviceType,
-      brand: body.brand,
-      model: body.model,
-      serialNumber: body.serialNumber || null,
-      dateOfPurchase: body.dateOfPurchase || new Date().toISOString().split('T')[0],
-      warrantyStartDate: body.warrantyStartDate || body.dateOfPurchase || new Date().toISOString().split('T')[0],
-      warrantyPeriod: body.warrantyPeriod || '24 Months',
-      department: body.department,
-      departmentAr: body.departmentAr || null,
-      organization: body.organization || null,
-      directorate: body.directorate || null,
-      division: body.division || null,
-      status: body.status || 'Operational',
-      ipAddress: body.ipAddress || null,
-      macAddress: body.macAddress || null,
-      location: body.location || null,
-      assignedEmployee: body.assignedEmployee || null,
-      departmentHistory: body.departmentHistory || [],
-      maintenanceHistory: body.maintenanceHistory || [],
-      notes: body.notes || null,
-      purchaseReceipt: body.purchaseReceipt || null,
-    }).returning();
+        [created] = await db.insert(electronicDevices).values(newDeviceValues(body, generatedCode) as any).returning();
       } catch (insertErr: any) {
         if (isUniqueViolation(insertErr) && !customCode) continue;
         if (isUniqueViolation(insertErr)) {
@@ -317,61 +373,97 @@ router.post('/', requireAuth, async (req: AuthRequest, res) => {
       return res.status(409).json({ error: 'Could not allocate a unique asset code. Please try again.', code: 'DUPLICATE_CODE' });
     }
 
-    // Automatically create folder for this device on disk:
-    // Root / Organization / Directorate / Department / [Division] / DeviceFolder (begins with device code)
-    try {
-      const folderRes = await createOrUpdateDeviceFolder({
-        id: created.id,
-        deviceCode: created.deviceCode,
-        category: created.category,
-        deviceType: created.deviceType,
-        brand: created.brand,
-        model: created.model,
-        serialNumber: created.serialNumber,
-        dateOfPurchase: created.dateOfPurchase,
-        warrantyStartDate: created.warrantyStartDate,
-        warrantyPeriod: created.warrantyPeriod,
-        department: created.department,
-        departmentAr: created.departmentAr,
-        organization: body.organization,
-        directorate: body.directorate,
-        division: body.division,
-        status: created.status,
-        ipAddress: created.ipAddress,
-        macAddress: created.macAddress,
-        location: created.location,
-        assignedEmployee: created.assignedEmployee,
-        notes: created.notes,
-        purchaseReceipt: created.purchaseReceipt
-      });
-
-      const [updatedWithFolder] = await db.update(electronicDevices).set({
-        organization: folderRes.hierarchy.organization,
-        directorate: folderRes.hierarchy.directorate,
-        division: folderRes.hierarchy.division || null,
-        folderPath: folderRes.relativePath,
-        folderHierarchy: folderRes.hierarchy as any
-      }).where(eq(electronicDevices.id, created.id)).returning();
-
-      logger.info('Device registered and folder created', { 
-        deviceCode: created.deviceCode, 
-        folderPath: folderRes.relativePath, 
-        user: req.user?.email 
-      });
-
-      return res.status(201).json({ success: true, data: updatedWithFolder, folder: folderRes });
-    } catch (folderErr: any) {
-      console.error('Folder creation warning:', folderErr);
-      return res.status(201).json({ success: true, data: created });
-    }
+    const { data, folder } = await attachDeviceFolder(created);
+    logger.information('Asset {DeviceCode} registered by {User}', { DeviceCode: created.deviceCode, SerialNumber: created.serialNumber, User: req.user?.email, Action: 'AssetCreated' });
+    return res.status(201).json({ success: true, data, folder });
   } catch (error: any) {
-    logger.error('Error creating device', { error: error.message });
+    logger.error('Error creating device: {Error}', { Error: error.message });
     res.status(500).json({ error: 'Failed to create device', details: error.message });
   }
-});
+}));
+
+/**
+ * POST /api/devices/bulk - Register several assets that differ only in their serial number.
+ * Body: { serials: string[], sourceId } to copy an existing asset, or { serials: string[], device }
+ * to use the values of the registration form. Either every asset is saved or none is.
+ */
+router.post('/bulk', requireAuth, (req: AuthRequest, res) => oneAtATime(async () => {
+  try {
+    const { sourceId, device } = req.body || {};
+    const rawSerials = req.body?.serials;
+    if (!Array.isArray(rawSerials) || rawSerials.some(s => typeof s !== 'string')) {
+      return res.status(400).json({ error: 'serials must be a list of serial numbers' });
+    }
+    const serials: string[] = rawSerials.map((s: string) => s.trim());
+    if (serials.length === 0) return res.status(400).json({ error: 'أدخل سيريالاً واحداً على الأقل / Enter at least one serial number' });
+    if (serials.length > MAX_BULK_ASSETS) return res.status(400).json({ error: `At most ${MAX_BULK_ASSETS} assets per request` });
+    if (serials.some(s => !normalizeSerial(s) || s.length > MAX_SERIAL_LENGTH)) {
+      return res.status(400).json({ error: `Every asset needs a serial number of at most ${MAX_SERIAL_LENGTH} characters` });
+    }
+    const repeated = repeatedSerials(serials);
+    if (repeated.length) {
+      return res.status(409).json({ error: `سيريال مكرر في القائمة / Repeated in the list: ${repeated.join(', ')}`, code: 'REPEATED_SERIAL', repeated });
+    }
+
+    let template: any;
+    let source: any;
+    if (sourceId !== undefined && sourceId !== null) {
+      if (!/^\d+$/.test(String(sourceId))) return res.status(400).json({ error: 'Invalid device ID' });
+      [source] = await db.select().from(electronicDevices).where(eq(electronicDevices.id, Number(sourceId)));
+      if (!source) return res.status(404).json({ error: 'Device not found' });
+      template = {
+        ...source,
+        // A copy is a new asset: it has no work in progress of its own.
+        status: source.status === 'Under Maintenance' ? 'Operational' : source.status,
+      };
+    } else {
+      template = { ...(device || {}) };
+      if (!template.deviceType || !template.brand || !template.model || !template.department) {
+        return res.status(400).json({ error: 'Required fields missing: deviceType, brand, model, department' });
+      }
+    }
+    // Network addresses and histories belong to one physical device, so they are never repeated.
+    Object.assign(template, { ipAddress: null, macAddress: null, departmentHistory: [], maintenanceHistory: [] });
+
+    const assetType = await resolveDeviceType(template.deviceType);
+    if (!assetType || !assetType.isActive) {
+      return res.status(400).json({ error: `Unknown or inactive asset type: ${template.deviceType}`, code: 'INVALID_ASSET_TYPE' });
+    }
+    template.deviceType = assetType.key;
+    template.category = assetType.category;
+    if (!(await mayRegisterFor(req, template))) return forbid(res, 'register assets for another department');
+
+    const clashing = await serialConflict(template.deviceType, template.model, serials);
+    if (clashing) return res.status(409).json(clashing);
+
+    // Consecutive codes from the next free number; a single INSERT saves all rows or none.
+    const first = await generateNextDeviceCode(template.department, template.deviceType, template.category);
+    const dash = first.lastIndexOf('-');
+    const prefix = first.slice(0, dash);
+    const start = parseInt(first.slice(dash + 1), 10);
+    const rows = serials.map((serialNumber, i) =>
+      newDeviceValues({ ...template, serialNumber }, `${prefix}-${String(start + i).padStart(3, '0')}`));
+    const created = await db.insert(electronicDevices).values(rows as any).returning();
+
+    const data: any[] = [];
+    for (const row of created) data.push((await attachDeviceFolder(row)).data);
+
+    logger.information('{Count} assets registered by {User}: {FirstCode} to {LastCode}', {
+      Count: data.length, User: req.user?.email, FirstCode: rows[0].deviceCode, LastCode: rows[rows.length - 1].deviceCode,
+      ClonedFrom: source?.deviceCode, Action: source ? 'AssetCloned' : 'AssetBulkCreated',
+    });
+    return res.status(201).json({ success: true, count: data.length, data });
+  } catch (error: any) {
+    if (isUniqueViolation(error)) {
+      return res.status(409).json({ error: 'Could not allocate unique asset codes. Please try again.', code: 'DUPLICATE_CODE' });
+    }
+    logger.error('Error registering assets in bulk: {Error}', { Error: error.message });
+    res.status(500).json({ error: 'Failed to register the assets' });
+  }
+}));
 
 // PUT /api/devices/:id - Update device
-router.put('/:id', requireAuth, requireDeviceManager, async (req: AuthRequest, res) => {
+router.put('/:id', requireAuth, requireDeviceManager, (req: AuthRequest, res) => oneAtATime(async () => {
   try {
     const id = parseDeviceId(req, res);
     if (id === null) return;
@@ -390,6 +482,22 @@ router.put('/:id', requireAuth, requireDeviceManager, async (req: AuthRequest, r
       }
       body.deviceType = assetType.key;
       body.category = assetType.category;
+    }
+
+    // Check the serial only when it, the type or the model changes, so an older duplicate can still
+    // be edited (e.g. to correct its other details).
+    if (body.serialNumber !== undefined) body.serialNumber = String(body.serialNumber ?? '').trim() || null;
+    const next = {
+      type: body.deviceType ?? existing.deviceType,
+      model: body.model ?? existing.model,
+      serial: body.serialNumber !== undefined ? body.serialNumber : existing.serialNumber,
+    };
+    const identityChanged = normalizeName(next.type) !== normalizeName(existing.deviceType)
+      || normalizeName(next.model) !== normalizeName(existing.model)
+      || normalizeSerial(next.serial) !== normalizeSerial(existing.serialNumber);
+    if (identityChanged) {
+      const clashing = await serialConflict(next.type, next.model, [String(next.serial ?? '')], id);
+      if (clashing) return res.status(409).json(clashing);
     }
 
     const [updated] = await db.update(electronicDevices).set({
@@ -454,12 +562,13 @@ router.put('/:id', requireAuth, requireDeviceManager, async (req: AuthRequest, r
       console.error('Folder sync warning on update:', e);
     }
 
+    logger.information('Asset {DeviceCode} updated by {User}', { DeviceCode: updated.deviceCode, User: req.user?.email, Action: 'AssetUpdated' });
     res.json({ success: true, data: updated });
   } catch (error: any) {
     logger.error('Error updating device', { error: error.message });
     res.status(500).json({ error: 'Failed to update device', details: error.message });
   }
-});
+}));
 
 // POST /api/devices/:id/transfer - Transfer device to a different department
 router.post('/:id/transfer', requireAuth, requireDeviceManager, async (req: AuthRequest, res) => {
@@ -708,7 +817,7 @@ router.delete('/:id', requireAuth, requireDeviceDeleter, async (req: AuthRequest
       return res.status(404).json({ error: 'Device not found' });
     }
 
-    logger.info('Device deleted', { deviceId: id, code: deleted.deviceCode });
+    logger.warning('Asset {DeviceCode} deleted by {User}', { DeviceCode: deleted.deviceCode, User: req.user?.email, Action: 'AssetDeleted' });
     res.json({ success: true, message: 'Device deleted successfully' });
   } catch (error: any) {
     logger.error('Error deleting device', { error: error.message });

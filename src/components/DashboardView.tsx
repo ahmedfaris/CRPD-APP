@@ -501,11 +501,6 @@ export function DashboardView({ onSelectTicket, onOpenCreate }: DashboardViewPro
             </div>
 
             <div className="flex items-center justify-between">
-              <span className="text-slate-400">{language === 'ar' ? 'خادم السجلات (Serilog):' : 'Serilog Sink:'}</span>
-              <span className="font-mono font-bold text-blue-400">Seq @ :5341 (CompactJson)</span>
-            </div>
-
-            <div className="flex items-center justify-between">
               <span className="text-slate-400">{language === 'ar' ? 'تشفير كلمات المرور:' : 'Identity Hasher:'}</span>
               <span className="font-mono font-bold text-slate-200">BCrypt (WorkFactor: 11)</span>
             </div>

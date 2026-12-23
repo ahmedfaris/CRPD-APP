@@ -2,7 +2,7 @@
 import React from 'react';
 import {
   Computer, Laptop, Printer, Monitor, ScanLine, Fingerprint, Server, Router, Network, Wifi,
-  Phone, Tablet, Camera, Projector, HardDrive, BatteryCharging, Keyboard, Cpu, type LucideIcon,
+  Phone, Tablet, Camera, Projector, HardDrive, BatteryCharging, Keyboard, Cpu, Nfc, type LucideIcon,
 } from 'lucide-react';
 import { AssetType } from '../types';
 
@@ -25,6 +25,7 @@ export const ASSET_TYPE_ICONS: Record<string, { Icon: LucideIcon; color: string;
   storage: { Icon: HardDrive, color: 'text-slate-500', labelEn: 'Storage', labelAr: 'تخزين' },
   ups: { Icon: BatteryCharging, color: 'text-lime-500', labelEn: 'UPS / Power', labelAr: 'طاقة احتياطية' },
   keyboard: { Icon: Keyboard, color: 'text-slate-400', labelEn: 'Peripheral', labelAr: 'ملحقات' },
+  nfc: { Icon: Nfc, color: 'text-violet-500', labelEn: 'NFC / card reader', labelAr: 'قارئ NFC / بطاقات' },
   device: { Icon: Cpu, color: 'text-slate-500', labelEn: 'Other device', labelAr: 'جهاز آخر' },
 };
 

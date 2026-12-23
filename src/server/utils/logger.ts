@@ -1,5 +1,6 @@
 import fs from 'fs';
 import path from 'path';
+import { enqueue } from './seqSink.ts';
 
 // Ensure logs directory exists
 const logDir = path.join(process.cwd(), 'logs');
@@ -7,6 +8,16 @@ if (!fs.existsSync(logDir)) {
   fs.mkdirSync(logDir, { recursive: true });
 }
 const logFilePath = path.join(logDir, 'system-events.log');
+
+// Keep the current log file and one older file, so the log cannot fill the disk.
+const MAX_LOG_BYTES = 20 * 1024 * 1024;
+let writes = 0;
+function rotateIfLarge() {
+  if (writes++ % 200 !== 0) return;
+  try {
+    if (fs.existsSync(logFilePath) && fs.statSync(logFilePath).size > MAX_LOG_BYTES) fs.renameSync(logFilePath, `${logFilePath}.1`);
+  } catch { /* another program holds the file: try again later */ }
+}
 
 export interface SerilogLogEntry {
   Timestamp: string;
@@ -52,27 +63,15 @@ class BackendLogger {
     
     // 2. Local File Record
     try {
+      rotateIfLarge();
       fs.appendFileSync(logFilePath, logLine + '\n', 'utf8');
     } catch (err) {
       console.error('Failed to write to local log file:', err);
     }
 
-    // 3. Emit to Seq Server (if SEQ_URL is configured)
-    const seqUrl = process.env.SEQ_URL;
-    if (seqUrl) {
-      const seqEndpoint = seqUrl.endsWith('/') ? `${seqUrl}api/events/raw` : `${seqUrl}/api/events/raw`;
-      fetch(seqEndpoint, {
-        method: 'POST',
-        headers: { 
-          'Content-Type': 'application/json',
-          ...(process.env.SEQ_API_KEY ? { 'X-Seq-ApiKey': process.env.SEQ_API_KEY } : {})
-        },
-        body: JSON.stringify({ Events: [entry] })
-      }).catch(() => {
-        // Ignore network errors for logging so we don't crash requests
-      });
-    }
-    
+    // 3. Serilog server (Seq), when a connection is configured
+    enqueue(entry);
+
     return entry;
   }
 

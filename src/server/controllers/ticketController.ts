@@ -1,6 +1,9 @@
 // src/server/controllers/ticketController.ts
 import { Response } from 'express';
 import { AuthRequest } from '../../middleware/auth.ts';
+import { eq } from 'drizzle-orm';
+import { db } from '../../db/index.ts';
+import { ticketStages } from '../../db/schema.ts';
 import { TicketModel } from '../models/ticketModel.ts';
 import { logger } from '../utils/logger.ts';
 import { TicketArchiveService } from '../services/ticketArchiveService.ts';
@@ -342,6 +345,11 @@ export class TicketController {
           return res.status(404).json({ success: false, error: `Ticket '${id}' not found for update` });
         }
         return forbidTicket(res, 'change ticket status, priority or assignment');
+      }
+
+      if (req.body?.stage !== undefined) {
+        const [stage] = await db.select({ key: ticketStages.key }).from(ticketStages).where(eq(ticketStages.key, String(req.body.stage)));
+        if (!stage) return res.status(400).json({ success: false, error: 'مرحلة غير معروفة / Unknown ticket stage', code: 'UNKNOWN_STAGE' });
       }
 
       const updated = await TicketModel.updateTicket(id, req.body, actor);
@@ -722,12 +730,6 @@ export class TicketController {
   static async getSettings(req: AuthRequest, res: Response) {
     try {
       const settings: any = await TicketModel.getSystemSettings();
-      const access = await getTicketAccess(req);
-      // The external log collector key is a secret: only admins receive it.
-      if (!access.isAdmin) {
-        const { serilogApiKey, ...rest } = settings;
-        return res.status(200).json({ success: true, data: { ...rest, hasSerilogApiKey: Boolean(serilogApiKey) } });
-      }
       res.status(200).json({
         success: true,
         data: settings,
@@ -750,6 +752,7 @@ export class TicketController {
         return forbidTicket(res, 'change system settings');
       }
       const updated = await TicketModel.updateSystemSettings(req.body);
+      logger.information('System settings updated by {User}', { User: req.user?.email, Action: 'SettingsUpdated' });
       res.status(200).json({
         success: true,
         data: updated,

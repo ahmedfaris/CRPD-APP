@@ -1,6 +1,6 @@
 // Security regression test (findings of the penetration test). Run against a FRESH database with
 // the production build on port 3000:  node tests/security-test.mjs
-const B = 'http://localhost:3000';
+const B = process.env.BASE || 'http://localhost:3000';
 let pass = 0, fail = 0;
 const check = (n, c, e = '') => { if (c) { pass++; console.log('PASS', n); } else { fail++; console.log('FAIL', n, String(e).slice(0, 300)); } };
 const req = async (m, p, t, b, h = {}) => {

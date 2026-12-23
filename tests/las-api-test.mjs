@@ -2,7 +2,7 @@
 // Set LAS_TEST_ARCHIVE to the server's archive folder to also check the files on disk.
 import fs from 'fs';
 import path from 'path';
-const B = 'http://localhost:3000';
+const B = process.env.BASE || 'http://localhost:3000';
 const ARCHIVE = process.env.LAS_TEST_ARCHIVE || '';
 const GUID = '[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}';
 let pass = 0, fail = 0;

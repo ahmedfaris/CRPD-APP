@@ -161,6 +161,8 @@ export const systemSettings = pgTable('system_settings', {
   slaLowHours: integer('sla_low_hours').default(48),
   serilogApiUrl: text('serilog_api_url'),
   serilogApiKey: text('serilog_api_key'),
+  serilogEnabled: boolean('serilog_enabled').default(true),
+  serilogMinLevel: text('serilog_min_level').default('Information'), // 'Information' | 'Warning' | 'Error'
   updatedAt: timestamp('updated_at').defaultNow(),
 });
 
@@ -308,6 +310,23 @@ export const assetTypes = pgTable('asset_types', {
   description: text('description'),
   isActive: boolean('is_active').notNull().default(true),
   isBuiltIn: boolean('is_built_in').notNull().default(false),
+  createdAt: timestamp('created_at').defaultNow(),
+  updatedAt: timestamp('updated_at').defaultNow(),
+});
+
+/**
+ * Ticket progress stages (the Kanban columns), managed by system administrators. Tickets store
+ * the stage `key`, which never changes; `status` is the ticket status that the stage stands for.
+ */
+export const ticketStages = pgTable('ticket_stages', {
+  id: serial('id').primaryKey(),
+  key: text('key').notNull().unique(),
+  nameEn: text('name_en').notNull(),
+  nameAr: text('name_ar').notNull(),
+  color: text('color').notNull().default('slate'),
+  status: text('status').notNull().default('In Progress'),
+  sortOrder: integer('sort_order').notNull().default(0),
+  isSystem: boolean('is_system').notNull().default(false),
   createdAt: timestamp('created_at').defaultNow(),
   updatedAt: timestamp('updated_at').defaultNow(),
 });

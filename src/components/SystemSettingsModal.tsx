@@ -5,6 +5,8 @@ import { useLanguage } from '../context/LanguageContext';
 import { SupportTeam, TeamType, ApplicationUser } from '../types';
 import { logger } from '../utils/logger';
 import { TeamManagementView } from './TeamManagementView';
+import { SerilogConnectionPanel } from './SerilogConnectionPanel';
+import { TicketStagesManager } from './TicketStagesManager';
 import { 
   X, 
   Settings, 
@@ -74,7 +76,7 @@ export function SystemSettingsModal({ onClose }: SystemSettingsModalProps) {
   const isAdmin = currentUser?.userType === 'System Admin' || currentUser?.role === 'Admin';
 
   // Navigation tab
-  const [activeTab, setActiveTab] = useState<'general' | 'teams' | 'database' | 'serilog'>('general');
+  const [activeTab, setActiveTab] = useState<'general' | 'teams' | 'stages' | 'database' | 'serilog'>('general');
 
   // Local form state for settings
   const [maxPictures, setMaxPictures] = useState(systemSettings.maxPictureAttachments);
@@ -82,8 +84,6 @@ export function SystemSettingsModal({ onClose }: SystemSettingsModalProps) {
   const [slaCritical, setSlaCritical] = useState(systemSettings.slaCriticalHours);
   const [slaMedium, setSlaMedium] = useState(systemSettings.slaMediumHours);
   const [slaLow, setSlaLow] = useState(systemSettings.slaLowHours);
-  const [serilogApiUrl, setSerilogApiUrl] = useState(systemSettings.serilogApiUrl || '');
-  const [serilogApiKey, setSerilogApiKey] = useState(systemSettings.serilogApiKey || '');
   const [selectedTeamId, setSelectedTeamId] = useState<string>(teams[0]?.id || 'tech-team');
   const [userToAssign, setUserToAssign] = useState<string>('');
   const [saveSuccess, setSaveSuccess] = useState(false);
@@ -305,8 +305,6 @@ export function SystemSettingsModal({ onClose }: SystemSettingsModalProps) {
       slaCriticalHours: slaCritical,
       slaMediumHours: slaMedium,
       slaLowHours: slaLow,
-      serilogApiUrl,
-      serilogApiKey,
     }, currentUser);
 
     setSaveSuccess(true);
@@ -397,6 +395,18 @@ export function SystemSettingsModal({ onClose }: SystemSettingsModalProps) {
 
           <button
             type="button"
+            data-tab="stages"
+            onClick={() => setActiveTab('stages')}
+            className={`px-3 py-1.5 rounded-lg flex items-center space-x-1.5 transition cursor-pointer ${
+              activeTab === 'stages' ? 'bg-blue-600 text-white shadow-xs' : 'text-slate-300 hover:text-white hover:bg-slate-700/60'
+            }`}
+          >
+            <Layers className="w-3.5 h-3.5 mx-1" />
+            <span>{language === 'ar' ? 'مراحل التذاكر' : 'Ticket Stages'}</span>
+          </button>
+
+          <button
+            type="button"
             onClick={() => {
               setActiveTab('database');
               if (!dbStats) fetchDbStats();
@@ -416,6 +426,7 @@ export function SystemSettingsModal({ onClose }: SystemSettingsModalProps) {
 
           <button
             type="button"
+            data-tab="serilog"
             onClick={() => {
               setActiveTab('serilog');
               fetchSerilogData();
@@ -559,41 +570,6 @@ export function SystemSettingsModal({ onClose }: SystemSettingsModalProps) {
                         className="w-full px-2.5 py-1.5 border border-slate-300 rounded-lg text-xs font-bold bg-white"
                       />
                       <span className="text-[10px] text-slate-400">{language === 'ar' ? 'ساعات' : 'hours'}</span>
-                    </div>
-                  </div>
-                </div>
-
-                {/* Serilog External Server Config */}
-                <div className="pt-3 border-t border-slate-200">
-                  <label className="block text-xs font-bold text-slate-700 mb-2 flex items-center space-x-1.5">
-                    <Terminal className="w-4 h-4 text-emerald-600 mx-1" />
-                    <span>{language === 'ar' ? 'إعدادات خادم Serilog الخارجي' : 'External Serilog Configuration'}</span>
-                  </label>
-                  
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                    <div>
-                      <span className="block text-[11px] text-slate-700 font-bold mb-1">
-                        {language === 'ar' ? 'رابط الخادم (API URL)' : 'Server API URL'}
-                      </span>
-                      <input
-                        type="url"
-                        value={serilogApiUrl}
-                        onChange={(e) => setSerilogApiUrl(e.target.value)}
-                        placeholder="https://api.seq.external-server.com"
-                        className="w-full px-2.5 py-1.5 border border-slate-300 rounded-lg text-xs bg-white focus:outline-none focus:ring-1 focus:ring-emerald-500 focus:border-emerald-500"
-                      />
-                    </div>
-                    <div>
-                      <span className="block text-[11px] text-slate-700 font-bold mb-1">
-                        {language === 'ar' ? 'مفتاح الواجهة (API Key)' : 'API Key'}
-                      </span>
-                      <input
-                        type="password"
-                        value={serilogApiKey}
-                        onChange={(e) => setSerilogApiKey(e.target.value)}
-                        placeholder="Enter API Key"
-                        className="w-full px-2.5 py-1.5 border border-slate-300 rounded-lg text-xs bg-white focus:outline-none focus:ring-1 focus:ring-emerald-500 focus:border-emerald-500"
-                      />
                     </div>
                   </div>
                 </div>
@@ -878,6 +854,8 @@ export function SystemSettingsModal({ onClose }: SystemSettingsModalProps) {
             </div>
           )}
 
+          {activeTab === 'stages' && <TicketStagesManager />}
+
           {/* TAB 4: SERILOG & SESSIONS MANAGEMENT */}
           {activeTab === 'serilog' && (
             <div className="space-y-6 animate-in fade-in">
@@ -887,6 +865,8 @@ export function SystemSettingsModal({ onClose }: SystemSettingsModalProps) {
                   <span className="font-semibold text-xs">{actionSuccessMsg}</span>
                 </div>
               )}
+
+              <SerilogConnectionPanel />
 
               {/* Top Overview Cards */}
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">

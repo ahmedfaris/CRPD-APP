@@ -14,6 +14,8 @@ import {
 import { StarPrioritySelector, starsToPriority } from './StarPrioritySelector';
 import { PictureAttachmentsUploader } from './PictureAttachmentsUploader';
 import { isPdfAttachment, openPdfAttachment } from '../utils/attachments';
+import { stageLabel } from '../utils/ticketStages';
+import { TicketMaintenancePanel } from './TicketMaintenancePanel';
 import { userRequestActionLabel, entryLocation } from '../utils/userRequests';
 import { 
   X, 
@@ -52,6 +54,7 @@ export function TicketDetailModal({ ticketId, onClose }: TicketDetailModalProps)
     tickets, 
     updateTicketStatus, 
     updateTicketStage, 
+    stages,
     updateTicketPriority, 
     assignTicket, 
     addComment, 
@@ -164,19 +167,7 @@ export function TicketDetailModal({ ticketId, onClose }: TicketDetailModalProps)
   const currentStage: TicketStage = ticket.stage || 'New';
   const currentStars: PriorityStars = ticket.priorityStars || 2;
 
-  const getStageLabel = (stage: TicketStage) => {
-    if (language === 'ar') {
-      switch (stage) {
-        case 'New': return 'جديد (New)';
-        case 'Triaged': return 'تم الفرز والتوجيه (Triaged)';
-        case 'In Progress': return 'قيد المعالجة (In Progress)';
-        case 'Pending Review': return 'بانتظار المراجعة (Pending)';
-        case 'Resolved': return 'تم الحل والمعالجة (Resolved)';
-        case 'Closed': return 'مغلق نهائياً (Closed)';
-      }
-    }
-    return `Stage: ${stage}`;
-  };
+  const getStageLabel = (stage: TicketStage) => stageLabel(stages, stage, language);
 
   const getPriorityLabel = (stars: PriorityStars) => {
     if (language === 'ar') {
@@ -288,12 +279,7 @@ export function TicketDetailModal({ ticketId, onClose }: TicketDetailModalProps)
                 onChange={(e) => updateTicketStage(ticket.id, e.target.value as TicketStage, currentUser)}
                 className="w-full py-1.5 px-2.5 bg-slate-50 border border-slate-300 rounded-lg font-semibold text-slate-800 focus:ring-2 focus:ring-blue-500 cursor-pointer"
               >
-                <option value="New">{getStageLabel('New')}</option>
-                <option value="Triaged">{getStageLabel('Triaged')}</option>
-                <option value="In Progress">{getStageLabel('In Progress')}</option>
-                <option value="Pending Review">{getStageLabel('Pending Review')}</option>
-                <option value="Resolved">{getStageLabel('Resolved')}</option>
-                <option value="Closed">{getStageLabel('Closed')}</option>
+                {stages.map(st => <option key={st.key} value={st.key}>{getStageLabel(st.key)}</option>)}
               </select>
             ) : (
               <div className="py-1.5 px-2 bg-slate-100 rounded font-semibold text-slate-800">
@@ -475,6 +461,8 @@ export function TicketDetailModal({ ticketId, onClose }: TicketDetailModalProps)
                 </div>
               </div>
             )}
+
+            {ticket.hardwareDetails && <TicketMaintenancePanel ticket={ticket} />}
 
             {/* Maintenance Request Document Uploaded During Ticket Creation */}
             {ticket.deptRequest && (

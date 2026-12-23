@@ -7,12 +7,14 @@ import {
   ticketAttachments,
   supportTeams,
   systemSettings,
-  assets,
+  electronicDevices,
+  ticketStages,
   maintenance,
   users
 } from '../../db/schema.ts';
 import { eq, desc, asc, and, ilike, or, sql } from 'drizzle-orm';
 import { sanitizeRichText } from '../utils/richText.ts';
+import { logger } from '../utils/logger.ts';
 import { TicketRequestFileService } from '../services/ticketRequestFileService.ts';
 import { TicketArchiveService } from '../services/ticketArchiveService.ts';
 import { NotificationService } from '../services/notificationService.ts';
@@ -29,6 +31,12 @@ import {
   PriorityStars,
   isUserTechnical
 } from '../../types.ts';
+
+/** Plain text of a rich-text description (maintenance records are plain text). */
+const htmlToText = (html: string) => String(html || '')
+  .replace(/<\/(p|div|li|h\d)>|<br\s*\/?>/gi, '\n').replace(/<[^>]*>/g, '')
+  .replace(/&nbsp;/g, ' ').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&#39;/g, "'").replace(/&amp;/g, '&')
+  .replace(/\n{2,}/g, '\n').trim().slice(0, 2000);
 
 export interface TicketFilterOptions {
   status?: string;
@@ -482,61 +490,21 @@ export class TicketModel {
       }
     }
 
-    // 3. Auto-record into Maintenance table if this is a Hardware Maintenance ticket
+    // 3. Hardware ticket about a registered asset: open a maintenance record on that asset. Without
+    // a registered asset there is nothing to record against (never pick another asset instead).
     if (input.ticketType === 'Hardware Maintenance' || input.hardwareDetails) {
       try {
-        let resolvedAssetId: number | null = null;
-        const hw = input.hardwareDetails as any;
-
-        // Try to match asset by ID or assetCode/deviceCode
-        if (hw?.deviceId && !isNaN(Number(hw.deviceId))) {
-          const directAsset = await db.select().from(assets).where(eq(assets.id, Number(hw.deviceId))).limit(1);
-          if (directAsset.length > 0) {
-            resolvedAssetId = directAsset[0].id;
-          }
-        }
-
-        if (!resolvedAssetId && hw?.deviceCode) {
-          const matchedByCode = await db.select().from(assets).where(eq(assets.assetCode, hw.deviceCode)).limit(1);
-          if (matchedByCode.length > 0) {
-            resolvedAssetId = matchedByCode[0].id;
-          }
-        }
-
-        // If no asset found, fallback to first available asset or auto-register new asset
-        if (!resolvedAssetId) {
-          const firstAsset = await db.select().from(assets).limit(1);
-          if (firstAsset.length > 0) {
-            resolvedAssetId = firstAsset[0].id;
-          } else {
-            const [newAsset] = await db.insert(assets).values({
-              assetCode: hw?.deviceCode || `AST-${Date.now().toString().slice(-6)}`,
-              name: hw?.assetType || hw?.deviceType || 'Hardware Asset',
-              category: 'electronic',
-              deviceType: hw?.deviceType || 'Computer',
-              brand: hw?.brand || 'Generic',
-              model: hw?.model || 'Device',
-              serialNumber: hw?.serialOrBarcode || null,
-              department: hw?.department || actor.department || 'Information Technology',
-              status: 'Under Maintenance'
-            }).returning();
-            resolvedAssetId = newAsset.id;
-          }
-        }
-
-        if (resolvedAssetId) {
-          // Document uploaded during ticket creation (stored on disk in 'ticket requests')
-          const docString = processedDeptRequest ? JSON.stringify(processedDeptRequest) : null;
-
+        const asset = await this.findTicketAsset(input.hardwareDetails);
+        if (asset) {
           await db.insert(maintenance).values({
-            assetId: resolvedAssetId,
-            maintenanceType: input.hardwareDeviceType || 'Hardware Maintenance',
+            assetId: asset.id,
+            maintenanceType: 'Hardware Repair',
             maintenanceDate: new Date(),
             maintenanceRequesterName: actor.fullName || actor.userName || 'Employee',
-            maintenanceDescription: input.description,
-            maintenanceRequestDocument: docString,
-            costOfMaintenance: String((input as any).costOfMaintenance || '0.00'),
-            requesterId: actor.uid || actor.id,
+            maintenanceDescription: htmlToText(input.description) || inserted.title,
+            // Document uploaded during ticket creation (stored on disk in 'ticket requests')
+            maintenanceRequestDocument: processedDeptRequest ? JSON.stringify(processedDeptRequest) : null,
+            requesterId: actor.uid || null,
             ticketId: inserted.id,
             ticketNo: formattedTicketNo,
             status: 'Scheduled',
@@ -544,7 +512,7 @@ export class TicketModel {
           });
         }
       } catch (mErr: any) {
-        console.warn('Notice inserting maintenance record for ticket:', mErr?.message || mErr);
+        logger.warning('Maintenance record not created for ticket {TicketNo}: {Error}', { TicketNo: formattedTicketNo, Error: mErr?.message });
       }
     }
 
@@ -579,6 +547,19 @@ export class TicketModel {
       }],
       createdAttachments
     );
+  }
+
+  /** The registered asset a hardware ticket is about (by id, or by asset code), if any. */
+  static async findTicketAsset(details: any) {
+    const code = String(details?.deviceCode || '').trim();
+    const id = Number(details?.deviceId);
+    if (Number.isInteger(id) && id > 0) {
+      const [byId] = await db.select().from(electronicDevices).where(eq(electronicDevices.id, id)).limit(1);
+      if (byId && (!code || byId.deviceCode === code)) return byId;
+    }
+    if (!code) return null;
+    const [byCode] = await db.select().from(electronicDevices).where(eq(electronicDevices.deviceCode, code)).limit(1);
+    return byCode || null;
   }
 
   /**
@@ -631,6 +612,20 @@ export class TicketModel {
         action: 'Stage Changed',
         details: `Stage advanced to '${updates.stage}'`
       });
+
+      // The ticket status follows its stage.
+      const [stage] = await db.select().from(ticketStages).where(eq(ticketStages.key, updates.stage)).limit(1);
+      const status = updates.status || stage?.status;
+      if (status) {
+        dbUpdates.status = status;
+        const finished = status === 'Resolved' || status === 'Closed';
+        if (status === 'In Progress' && !existing.respondedAt) dbUpdates.respondedAt = new Date();
+        if (status === 'Resolved' && !existing.resolvedAt) dbUpdates.resolvedAt = new Date();
+        if (status === 'Closed' && !existing.closedAt) dbUpdates.closedAt = new Date();
+        // Reopened: it is no longer resolved or closed.
+        if (!finished) { dbUpdates.resolvedAt = null; dbUpdates.closedAt = null; }
+        else if (status === 'Resolved') dbUpdates.closedAt = null;
+      }
     }
 
     // Priority change
@@ -1078,9 +1073,7 @@ export class TicketModel {
         allowedImageTypes: ['image/jpeg', 'image/png'],
         slaCriticalHours: 4,
         slaMediumHours: 24,
-        slaLowHours: 48,
-        serilogApiUrl: '',
-        serilogApiKey: ''
+        slaLowHours: 48
       };
     }
 
@@ -1091,9 +1084,7 @@ export class TicketModel {
       allowedImageTypes: settings.allowedImageTypes || ['image/jpeg', 'image/png'],
       slaCriticalHours: settings.slaCriticalHours ?? 4,
       slaMediumHours: settings.slaMediumHours ?? 24,
-      slaLowHours: settings.slaLowHours ?? 48,
-      serilogApiUrl: settings.serilogApiUrl || undefined,
-      serilogApiKey: settings.serilogApiKey || undefined
+      slaLowHours: settings.slaLowHours ?? 48
     };
   }
 
@@ -1106,8 +1097,6 @@ export class TicketModel {
     if (updates.slaCriticalHours !== undefined) dbUpdates.slaCriticalHours = updates.slaCriticalHours;
     if (updates.slaMediumHours !== undefined) dbUpdates.slaMediumHours = updates.slaMediumHours;
     if (updates.slaLowHours !== undefined) dbUpdates.slaLowHours = updates.slaLowHours;
-    if (updates.serilogApiUrl !== undefined) dbUpdates.serilogApiUrl = updates.serilogApiUrl;
-    if (updates.serilogApiKey !== undefined) dbUpdates.serilogApiKey = updates.serilogApiKey;
 
     await db.update(systemSettings)
       .set(dbUpdates)

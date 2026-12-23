@@ -42,6 +42,7 @@ import {
   QrCode as QrCodeIcon
 } from 'lucide-react';
 import { AssetQrScannerModal } from './AssetQrScannerModal';
+import { AssetTypeFormModal } from './AssetTypeFormModal';
 
 interface HardwareAssetSelectorProps {
   selectedDeviceId: string | number | null;
@@ -117,10 +118,12 @@ export function HardwareAssetSelector({
   const { devices, addDevice, loading: devicesLoading, assetTypes } = useDevices();
   const { getAllDepartments, resolveHierarchyForDept } = useOrg();
   const { language } = useLanguage();
-  const { currentUser, isTechnicalUser, isAdmin } = useAuth();
+  const { currentUser, isTechnicalUser, isAdmin, hasPermission } = useAuth();
 
   // Determine user capabilities & department
   const isTech = Boolean(isTechnicalUser || isAdmin);
+  // Same rule as the assets app and the server.
+  const canManageTypes = isTech || hasPermission('Asset Management.Edit') || hasPermission('devices.manage') || hasPermission('assets.manage');
   const enforceStrictDept = Boolean(strictUserDepartmentOnly && !isTech);
   const userDept = currentUser?.department || '';
 
@@ -132,6 +135,7 @@ export function HardwareAssetSelector({
   // Quick Add Asset Modal State
   const [showQuickAddModal, setShowQuickAddModal] = useState(false);
   const [quickCategory, setQuickCategory] = useState<'electronic' | 'network'>('electronic');
+  const [showTypeForm, setShowTypeForm] = useState(false);
   const [quickDeviceType, setQuickDeviceType] = useState('Computer');
   const [quickBrand, setQuickBrand] = useState('');
   const [quickModel, setQuickModel] = useState('');
@@ -843,6 +847,7 @@ export function HardwareAssetSelector({
                 <label className="block font-bold text-slate-800 mb-1.5 text-sm sm:text-base">
                   {language === 'ar' ? 'نوع الأصل / تصنيف الجهاز *' : 'Asset / Device Type *'}
                 </label>
+                <div className="flex gap-2">
                 <select
                   value={quickDeviceType}
                   onChange={(e) => {
@@ -867,6 +872,12 @@ export function HardwareAssetSelector({
                     );
                   })}
                 </select>
+                {canManageTypes && (
+                  <button type="button" data-role="add-type-form" onClick={() => setShowTypeForm(true)}
+                    title={language === 'ar' ? 'إضافة نوع أصل جديد' : 'Add a new asset type'} aria-label={language === 'ar' ? 'إضافة نوع أصل جديد' : 'Add a new asset type'}
+                    className="shrink-0 px-4 rounded-xl bg-amber-600 hover:bg-amber-500 text-white cursor-pointer"><Plus className="w-5 h-5" /></button>
+                )}
+                </div>
               </div>
 
               {/* 2. Department Selection (Entire Modal Width, NO organizational structure badge) */}
@@ -1156,6 +1167,14 @@ export function HardwareAssetSelector({
             </div>
           </div>
         </div>
+      )}
+
+      {showTypeForm && (
+        <AssetTypeFormModal onClose={() => setShowTypeForm(false)} onSaved={(type) => {
+          if (!type) return;
+          setQuickDeviceType(type.key);
+          setQuickCategory(type.category === 'network' ? 'network' : 'electronic');
+        }} />
       )}
 
       {/* ASSET QR SCANNER MODAL */}

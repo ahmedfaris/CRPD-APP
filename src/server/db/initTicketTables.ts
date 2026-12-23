@@ -248,6 +248,31 @@ export async function initTicketTables(): Promise<void> {
           updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
         );
 
+        ALTER TABLE system_settings ADD COLUMN IF NOT EXISTS serilog_enabled BOOLEAN DEFAULT TRUE;
+        ALTER TABLE system_settings ADD COLUMN IF NOT EXISTS serilog_min_level TEXT DEFAULT 'Information';
+
+        -- Ticket progress stages (Kanban columns)
+        CREATE TABLE IF NOT EXISTS ticket_stages (
+          id SERIAL PRIMARY KEY,
+          key TEXT UNIQUE NOT NULL,
+          name_en TEXT NOT NULL,
+          name_ar TEXT NOT NULL,
+          color TEXT NOT NULL DEFAULT 'slate',
+          status TEXT NOT NULL DEFAULT 'In Progress',
+          sort_order INTEGER NOT NULL DEFAULT 0,
+          is_system BOOLEAN NOT NULL DEFAULT FALSE,
+          created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+          updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+        );
+        INSERT INTO ticket_stages (key, name_en, name_ar, color, status, sort_order, is_system) VALUES
+          ('New', 'New', 'جديد', 'purple', 'New', 10, TRUE),
+          ('Triaged', 'Triaged', 'تم الفرز', 'blue', 'Open', 20, TRUE),
+          ('In Progress', 'In Progress', 'قيد المعالجة', 'indigo', 'In Progress', 30, TRUE),
+          ('Pending Review', 'Pending Review', 'بانتظار المراجعة', 'amber', 'Pending Customer', 40, TRUE),
+          ('Resolved', 'Resolved', 'تم الحل', 'emerald', 'Resolved', 50, TRUE),
+          ('Closed', 'Closed', 'مغلق', 'slate', 'Closed', 60, TRUE)
+        ON CONFLICT (key) DO NOTHING;
+
         -- Electronic Devices Table
         CREATE TABLE IF NOT EXISTS electronic_devices (
           id SERIAL PRIMARY KEY,

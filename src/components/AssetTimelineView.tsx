@@ -385,52 +385,52 @@ export function AssetTimelineView({
   // Icon selector based on category and theme
   const getEventIcon = (event: TimelineEventItem) => {
     if (event.category === 'TRANSFER') {
-      return <Building2 className="w-4 h-4 text-purple-400" />;
+      return <Building2 className="w-4 h-4 text-purple-700" />;
     }
     if (event.category === 'MILESTONE') {
-      if (event.theme === 'emerald') return <ShieldCheck className="w-4 h-4 text-emerald-400" />;
-      if (event.theme === 'rose') return <AlertTriangle className="w-4 h-4 text-rose-400" />;
-      return <Sparkles className="w-4 h-4 text-cyan-400" />;
+      if (event.theme === 'emerald') return <ShieldCheck className="w-4 h-4 text-emerald-700" />;
+      if (event.theme === 'rose') return <AlertTriangle className="w-4 h-4 text-rose-700" />;
+      return <Sparkles className="w-4 h-4 text-cyan-700" />;
     }
     // MAINTENANCE
-    if (event.theme === 'rose') return <AlertTriangle className="w-4 h-4 text-rose-400" />;
-    if (event.theme === 'cyan') return <Cpu className="w-4 h-4 text-cyan-400" />;
-    return <Wrench className="w-4 h-4 text-amber-400" />;
+    if (event.theme === 'rose') return <AlertTriangle className="w-4 h-4 text-rose-700" />;
+    if (event.theme === 'cyan') return <Cpu className="w-4 h-4 text-cyan-700" />;
+    return <Wrench className="w-4 h-4 text-amber-800" />;
   };
 
   const getThemePillStyle = (theme: TimelineEventItem['theme']) => {
     switch (theme) {
       case 'purple':
-        return 'text-purple-300 bg-purple-500/10 border border-purple-500/30';
+        return 'text-purple-700 bg-purple-50 border border-purple-300';
       case 'rose':
-        return 'text-rose-300 bg-rose-500/10 border border-rose-500/30';
+        return 'text-rose-700 bg-rose-50 border border-rose-300';
       case 'cyan':
-        return 'text-cyan-300 bg-cyan-500/10 border border-cyan-500/30';
+        return 'text-cyan-700 bg-cyan-50 border border-cyan-300';
       case 'emerald':
-        return 'text-emerald-300 bg-emerald-500/10 border border-emerald-500/30';
+        return 'text-emerald-700 bg-emerald-50 border border-emerald-300';
       case 'blue':
-        return 'text-blue-300 bg-blue-500/10 border border-blue-500/30';
+        return 'text-blue-700 bg-blue-50 border border-blue-300';
       case 'amber':
       default:
-        return 'text-amber-300 bg-amber-500/10 border border-amber-500/30';
+        return 'text-amber-800 bg-amber-50 border border-amber-300';
     }
   };
 
   const getNodeRingStyle = (theme: TimelineEventItem['theme']) => {
     switch (theme) {
       case 'purple':
-        return 'bg-purple-950 border-purple-500/80 ring-purple-500/20';
+        return 'bg-purple-50 border-purple-300 ring-purple-500/20';
       case 'rose':
-        return 'bg-rose-950 border-rose-500/80 ring-rose-500/20';
+        return 'bg-rose-50 border-rose-300 ring-rose-500/20';
       case 'cyan':
-        return 'bg-cyan-950 border-cyan-500/80 ring-cyan-500/20';
+        return 'bg-cyan-50 border-cyan-300 ring-cyan-500/20';
       case 'emerald':
-        return 'bg-emerald-950 border-emerald-500/80 ring-emerald-500/20';
+        return 'bg-emerald-50 border-emerald-300 ring-emerald-500/20';
       case 'blue':
-        return 'bg-blue-950 border-blue-500/80 ring-blue-500/20';
+        return 'bg-blue-50 border-blue-300 ring-blue-500/20';
       case 'amber':
       default:
-        return 'bg-amber-950 border-amber-500/80 ring-amber-500/20';
+        return 'bg-amber-50 border-amber-300 ring-amber-500/20';
     }
   };
 
@@ -438,40 +438,40 @@ export function AssetTimelineView({
     <div className="space-y-6" dir={dir}>
       
       {/* 1. TOP METRICS STRIP: High-Density Operational Overview */}
-      <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 bg-slate-950/40 p-3 rounded-2xl border border-slate-800/80">
-        <div className="bg-slate-900/80 p-3 rounded-xl border border-slate-800">
-          <div className="flex items-center justify-between text-slate-400 mb-1">
+      <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 bg-slate-100 p-3 rounded-2xl border border-slate-200">
+        <div className="bg-slate-50 p-3 rounded-xl border border-slate-200">
+          <div className="flex items-center justify-between text-slate-600 mb-1">
             <span className="text-[11px] font-medium">{language === 'ar' ? 'إجمالي المحطات' : 'Total Events'}</span>
-            <Activity className="w-3.5 h-3.5 text-cyan-400" />
+            <Activity className="w-3.5 h-3.5 text-cyan-700" />
           </div>
-          <div className="text-xl font-bold font-mono text-white">{metrics.totalEvents}</div>
+          <div className="text-xl font-bold font-mono text-slate-900">{metrics.totalEvents}</div>
           <div className="text-[10px] text-slate-500 mt-0.5">{language === 'ar' ? 'سجل تتبع زمني' : 'lifecycle checkpoints'}</div>
         </div>
 
-        <div className="bg-slate-900/80 p-3 rounded-xl border border-slate-800">
-          <div className="flex items-center justify-between text-slate-400 mb-1">
+        <div className="bg-slate-50 p-3 rounded-xl border border-slate-200">
+          <div className="flex items-center justify-between text-slate-600 mb-1">
             <span className="text-[11px] font-medium">{language === 'ar' ? 'عمليات الصيانة' : 'Maintenance'}</span>
-            <Wrench className="w-3.5 h-3.5 text-amber-400" />
+            <Wrench className="w-3.5 h-3.5 text-amber-800" />
           </div>
-          <div className="text-xl font-bold font-mono text-amber-400">{metrics.maintenanceCount}</div>
+          <div className="text-xl font-bold font-mono text-amber-800">{metrics.maintenanceCount}</div>
           <div className="text-[10px] text-slate-500 mt-0.5">{language === 'ar' ? 'أوامر وفحوصات' : 'service orders logged'}</div>
         </div>
 
-        <div className="bg-slate-900/80 p-3 rounded-xl border border-slate-800">
-          <div className="flex items-center justify-between text-slate-400 mb-1">
+        <div className="bg-slate-50 p-3 rounded-xl border border-slate-200">
+          <div className="flex items-center justify-between text-slate-600 mb-1">
             <span className="text-[11px] font-medium">{language === 'ar' ? 'تحويلات الأقسام' : 'Dept Transfers'}</span>
-            <Building2 className="w-3.5 h-3.5 text-purple-400" />
+            <Building2 className="w-3.5 h-3.5 text-purple-700" />
           </div>
-          <div className="text-xl font-bold font-mono text-purple-400">{metrics.transferCount}</div>
+          <div className="text-xl font-bold font-mono text-purple-700">{metrics.transferCount}</div>
           <div className="text-[10px] text-slate-500 mt-0.5">{language === 'ar' ? 'انتقال بين الإدارات' : 'reallocations recorded'}</div>
         </div>
 
-        <div className="bg-slate-900/80 p-3 rounded-xl border border-slate-800">
-          <div className="flex items-center justify-between text-slate-400 mb-1">
+        <div className="bg-slate-50 p-3 rounded-xl border border-slate-200">
+          <div className="flex items-center justify-between text-slate-600 mb-1">
             <span className="text-[11px] font-medium">{language === 'ar' ? 'إجمالي تكلفة الصيانة' : 'Cumulative Cost'}</span>
-            <Coins className="w-3.5 h-3.5 text-emerald-400" />
+            <Coins className="w-3.5 h-3.5 text-emerald-700" />
           </div>
-          <div className="text-xl font-bold font-mono text-emerald-400 truncate">
+          <div className="text-xl font-bold font-mono text-emerald-700 truncate">
             {formatCostIQD(metrics.totalCostIQD) || (language === 'ar' ? '0 د.ع' : '0 IQD')}
           </div>
           <div className="text-[10px] text-slate-500 mt-0.5">{language === 'ar' ? 'بالدينار العراقي (IQD)' : 'in Iraqi Dinar'}</div>
@@ -479,7 +479,7 @@ export function AssetTimelineView({
       </div>
 
       {/* 2. INTERACTIVE CONTROLS BAR: Filters, Search, Sorting, and Actions */}
-      <div className="flex flex-col md:flex-row items-stretch md:items-center justify-between gap-3 bg-slate-900/90 p-3.5 rounded-2xl border border-slate-800 shadow-xs">
+      <div className="flex flex-col md:flex-row items-stretch md:items-center justify-between gap-3 bg-slate-50 p-3.5 rounded-2xl border border-slate-200 shadow-xs">
         
         {/* Category Segmented Control */}
         <div className="flex items-center gap-1 overflow-x-auto no-scrollbar py-0.5">
@@ -489,7 +489,7 @@ export function AssetTimelineView({
             className={`px-3 py-1.5 rounded-xl text-xs font-bold transition cursor-pointer whitespace-nowrap ${
               categoryFilter === 'ALL'
                 ? 'bg-cyan-600 text-white shadow-xs'
-                : 'bg-slate-800 text-slate-400 hover:text-slate-200 hover:bg-slate-750'
+                : 'bg-white text-slate-600 hover:text-slate-800 hover:bg-slate-750'
             }`}
           >
             {language === 'ar' ? 'كافة المحطات' : 'All Events'} ({allEvents.length})
@@ -501,7 +501,7 @@ export function AssetTimelineView({
             className={`px-3 py-1.5 rounded-xl text-xs font-bold transition cursor-pointer whitespace-nowrap flex items-center gap-1.5 ${
               categoryFilter === 'MAINTENANCE'
                 ? 'bg-amber-600 text-white shadow-xs'
-                : 'bg-slate-800 text-amber-300/80 hover:text-amber-200 hover:bg-slate-750 border border-amber-500/20'
+                : 'bg-white text-amber-800 hover:text-amber-800 hover:bg-slate-750 border border-amber-300'
             }`}
           >
             <Wrench className="w-3 h-3" />
@@ -515,7 +515,7 @@ export function AssetTimelineView({
             className={`px-3 py-1.5 rounded-xl text-xs font-bold transition cursor-pointer whitespace-nowrap flex items-center gap-1.5 ${
               categoryFilter === 'TRANSFER'
                 ? 'bg-purple-600 text-white shadow-xs'
-                : 'bg-slate-800 text-purple-300/80 hover:text-purple-200 hover:bg-slate-750 border border-purple-500/20'
+                : 'bg-white text-purple-700 hover:text-purple-700 hover:bg-slate-750 border border-purple-300'
             }`}
           >
             <Building2 className="w-3 h-3" />
@@ -528,11 +528,11 @@ export function AssetTimelineView({
             onClick={() => setCategoryFilter('MILESTONE')}
             className={`px-3 py-1.5 rounded-xl text-xs font-bold transition cursor-pointer whitespace-nowrap flex items-center gap-1.5 ${
               categoryFilter === 'MILESTONE'
-                ? 'bg-slate-700 text-white shadow-xs'
-                : 'bg-slate-800 text-slate-400 hover:text-slate-200 hover:bg-slate-750'
+                ? 'bg-slate-100 text-slate-900 shadow-xs'
+                : 'bg-white text-slate-600 hover:text-slate-800 hover:bg-slate-750'
             }`}
           >
-            <Sparkles className="w-3 h-3 text-cyan-400" />
+            <Sparkles className="w-3 h-3 text-cyan-700" />
             <span>{language === 'ar' ? 'محطات الأصل' : 'Milestones'}</span>
             <span className="font-mono text-[10px]">({metrics.milestoneCount})</span>
           </button>
@@ -542,13 +542,13 @@ export function AssetTimelineView({
         <div className="flex flex-wrap items-center gap-2">
           {/* Quick Search */}
           <div className="relative flex-1 sm:flex-initial">
-            <Search className={`w-3.5 h-3.5 text-slate-400 absolute top-2.5 ${dir === 'rtl' ? 'right-2.5' : 'left-2.5'}`} />
+            <Search className={`w-3.5 h-3.5 text-slate-600 absolute top-2.5 ${dir === 'rtl' ? 'right-2.5' : 'left-2.5'}`} />
             <input
               type="text"
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
               placeholder={language === 'ar' ? 'بحث في الخط الزمني...' : 'Filter timeline...'}
-              className={`bg-slate-950/70 border border-slate-700/80 rounded-xl py-1.5 text-xs text-white placeholder-slate-500 outline-none focus:border-cyan-500 w-full sm:w-44 ${dir === 'rtl' ? 'pr-8 pl-2' : 'pl-8 pr-2'}`}
+              className={`bg-slate-100 border border-slate-200 rounded-xl py-1.5 text-xs text-slate-900 placeholder-slate-400 outline-none focus:border-cyan-500 w-full sm:w-44 ${dir === 'rtl' ? 'pr-8 pl-2' : 'pl-8 pr-2'}`}
             />
           </div>
 
@@ -557,9 +557,9 @@ export function AssetTimelineView({
             type="button"
             onClick={() => setSortOrder(prev => prev === 'newest' ? 'oldest' : 'newest')}
             title={sortOrder === 'newest' ? (language === 'ar' ? 'الترتيب: الأحدث أولاً' : 'Sort: Newest First') : (language === 'ar' ? 'الترتيب: الأقدم أولاً' : 'Sort: Oldest First')}
-            className="p-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-300 hover:text-white transition flex items-center gap-1 text-xs font-semibold cursor-pointer"
+            className="p-1.5 rounded-xl bg-white hover:bg-slate-200 border border-slate-300 text-slate-700 hover:text-slate-900 transition flex items-center gap-1 text-xs font-semibold cursor-pointer"
           >
-            <ArrowUpDown className="w-3.5 h-3.5 text-cyan-400" />
+            <ArrowUpDown className="w-3.5 h-3.5 text-cyan-700" />
             <span className="hidden sm:inline font-mono text-[11px]">
               {sortOrder === 'newest' ? (language === 'ar' ? 'الأحدث' : 'Newest') : (language === 'ar' ? 'الأقدم' : 'Oldest')}
             </span>
@@ -570,7 +570,7 @@ export function AssetTimelineView({
             <button
               type="button"
               onClick={onOpenMaintenance}
-              className="px-2.5 py-1.5 rounded-xl bg-amber-600/30 hover:bg-amber-600/40 text-amber-300 border border-amber-500/40 text-xs font-bold transition flex items-center gap-1 cursor-pointer"
+              className="px-2.5 py-1.5 rounded-xl bg-amber-100 hover:bg-amber-100 text-amber-800 border border-amber-300 text-xs font-bold transition flex items-center gap-1 cursor-pointer"
               title={language === 'ar' ? 'تسجيل صيانة جديدة لهذا الأصل' : 'Log Maintenance'}
             >
               <Plus className="w-3.5 h-3.5" />
@@ -583,7 +583,7 @@ export function AssetTimelineView({
             <button
               type="button"
               onClick={onOpenTransfer}
-              className="px-2.5 py-1.5 rounded-xl bg-purple-600/30 hover:bg-purple-600/40 text-purple-300 border border-purple-500/40 text-xs font-bold transition flex items-center gap-1 cursor-pointer"
+              className="px-2.5 py-1.5 rounded-xl bg-purple-100 hover:bg-purple-100 text-purple-700 border border-purple-300 text-xs font-bold transition flex items-center gap-1 cursor-pointer"
               title={language === 'ar' ? 'تحويل الأصل لقسم آخر' : 'Transfer Department'}
             >
               <ArrowRightLeft className="w-3.5 h-3.5" />
@@ -597,15 +597,15 @@ export function AssetTimelineView({
       <div className="relative">
         {/* Timeline Spine / Rail */}
         <div 
-          className={`absolute top-4 bottom-4 w-0.5 bg-gradient-to-b from-cyan-500/60 via-purple-500/50 to-amber-500/40 ${
+          className={`absolute top-4 bottom-4 w-0.5 bg-gradient-to-b from-cyan-100 via-purple-100 to-amber-100 ${
             dir === 'rtl' ? 'right-4 sm:right-6' : 'left-4 sm:left-6'
           }`} 
         />
 
         {filteredEvents.length === 0 ? (
-          <div className="text-center py-12 bg-slate-950/30 rounded-2xl border border-slate-800/80 p-6 space-y-2">
-            <Activity className="w-8 h-8 text-slate-600 mx-auto" />
-            <p className="font-bold text-slate-300 text-xs">
+          <div className="text-center py-12 bg-slate-100 rounded-2xl border border-slate-200 p-6 space-y-2">
+            <Activity className="w-8 h-8 text-slate-400 mx-auto" />
+            <p className="font-bold text-slate-700 text-xs">
               {language === 'ar' ? 'لا توجد محطات زمنية مطابقة لمعايير البحث والتصفية' : 'No timeline events matching current filter criteria'}
             </p>
             <p className="text-[11px] text-slate-500">
@@ -631,10 +631,10 @@ export function AssetTimelineView({
                   </div>
 
                   {/* Event Card Content */}
-                  <div className="w-full bg-slate-900/90 hover:bg-slate-900 border border-slate-800 hover:border-slate-700/90 rounded-2xl p-4 sm:p-5 transition shadow-sm space-y-3">
+                  <div className="w-full bg-slate-50 hover:bg-slate-100 border border-slate-200 hover:border-slate-400 rounded-2xl p-4 sm:p-5 transition shadow-sm space-y-3">
                     
                     {/* Event Header: Date, Badges, and Status */}
-                    <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800/80 pb-2.5">
+                    <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 pb-2.5">
                       <div className="flex flex-wrap items-center gap-2">
                         {/* Event Category Badge */}
                         <span className={`px-2.5 py-0.5 rounded-md text-[11px] font-bold ${getThemePillStyle(event.theme)}`}>
@@ -642,13 +642,13 @@ export function AssetTimelineView({
                         </span>
 
                         {/* Date & Relative Time (Unboxed clean typography with separator per design constitution) */}
-                        <div className="flex items-center gap-1.5 text-xs text-slate-400 font-mono">
+                        <div className="flex items-center gap-1.5 text-xs text-slate-600 font-mono">
                           <Clock className="w-3.5 h-3.5 text-slate-500" />
-                          <span className="font-semibold text-slate-300">{event.date}</span>
+                          <span className="font-semibold text-slate-700">{event.date}</span>
                           {relativeTime && (
                             <>
-                              <span aria-hidden="true" className="text-slate-600">·</span>
-                              <span className="text-[11px] text-cyan-400/90">{relativeTime}</span>
+                              <span aria-hidden="true" className="text-slate-400">·</span>
+                              <span className="text-[11px] text-cyan-700">{relativeTime}</span>
                             </>
                           )}
                         </div>
@@ -657,13 +657,13 @@ export function AssetTimelineView({
                       {/* Status / Cost Tags */}
                       <div className="flex items-center gap-2">
                         {formattedCost && (
-                          <span className="text-xs font-mono font-bold text-emerald-400 bg-emerald-950/40 px-2 py-0.5 rounded-md border border-emerald-500/30">
+                          <span className="text-xs font-mono font-bold text-emerald-700 bg-emerald-50 px-2 py-0.5 rounded-md border border-emerald-300">
                             {formattedCost}
                           </span>
                         )}
 
                         {event.status && (
-                          <span className="text-[10px] font-semibold text-slate-400 bg-slate-800/80 px-2 py-0.5 rounded border border-slate-700">
+                          <span className="text-[10px] font-semibold text-slate-600 bg-white px-2 py-0.5 rounded border border-slate-300">
                             {event.status}
                           </span>
                         )}
@@ -672,39 +672,39 @@ export function AssetTimelineView({
 
                     {/* Event Main Title */}
                     <div>
-                      <h4 className="text-sm font-bold text-white group-hover:text-cyan-300 transition">
+                      <h4 className="text-sm font-bold text-slate-900 group-hover:text-cyan-700 transition">
                         {language === 'ar' ? event.titleAr : event.titleEn}
                       </h4>
-                      <p className="text-xs text-slate-300 mt-1 leading-relaxed">
+                      <p className="text-xs text-slate-700 mt-1 leading-relaxed">
                         {language === 'ar' ? event.descriptionAr : event.descriptionEn}
                       </p>
                     </div>
 
                     {/* Department Transfer Route Visualization */}
                     {event.category === 'TRANSFER' && event.targetDeptEn && (
-                      <div className="p-3 bg-purple-950/20 border border-purple-800/40 rounded-xl flex items-center justify-between text-xs">
+                      <div className="p-3 bg-purple-50 border border-purple-300 rounded-xl flex items-center justify-between text-xs">
                         <div className="flex items-center gap-2">
-                          <Building2 className="w-4 h-4 text-purple-400 shrink-0" />
-                          <span className="text-slate-400">{language === 'ar' ? 'إعادة التخصيص:' : 'Reassignment:'}</span>
-                          <span className="font-bold text-purple-300">
+                          <Building2 className="w-4 h-4 text-purple-700 shrink-0" />
+                          <span className="text-slate-600">{language === 'ar' ? 'إعادة التخصيص:' : 'Reassignment:'}</span>
+                          <span className="font-bold text-purple-700">
                             {language === 'ar' ? (event.targetDeptAr || event.targetDeptEn) : event.targetDeptEn}
                           </span>
                         </div>
-                        <span className="text-[11px] font-mono text-purple-400/80">
+                        <span className="text-[11px] font-mono text-purple-700">
                           {language === 'ar' ? 'سجل رسمي' : 'Authorized Transfer'}
                         </span>
                       </div>
                     )}
 
                     {/* Metadata Strip: Actor, Cost, Notes, and Attached Documents */}
-                    <div className="flex flex-wrap items-center justify-between gap-3 pt-2 text-[11px] text-slate-400 border-t border-slate-800/60">
+                    <div className="flex flex-wrap items-center justify-between gap-3 pt-2 text-[11px] text-slate-600 border-t border-slate-200">
                       
                       {/* Actor / Technician / Authorized Officer */}
                       {(event.actorEn || event.actorAr) && (
                         <div className="flex items-center gap-1.5">
-                          <UserCheck className="w-3.5 h-3.5 text-cyan-400 shrink-0" />
+                          <UserCheck className="w-3.5 h-3.5 text-cyan-700 shrink-0" />
                           <span>{language === 'ar' ? 'المسؤول / الفني: ' : 'Authorized by: '}</span>
-                          <span className="font-semibold text-slate-200">
+                          <span className="font-semibold text-slate-800">
                             {language === 'ar' ? (event.actorAr || event.actorEn) : event.actorEn}
                           </span>
                         </div>
@@ -713,12 +713,12 @@ export function AssetTimelineView({
                       {/* Linked Support Ticket Reference */}
                       {event.ticketNo && (
                         <div className="flex items-center gap-1.5">
-                          <Tag className="w-3.5 h-3.5 text-blue-400 shrink-0" />
+                          <Tag className="w-3.5 h-3.5 text-blue-700 shrink-0" />
                           <span>{language === 'ar' ? 'التذكرة المرتبطة:' : 'Linked Ticket:'}</span>
                           <button
                             type="button"
                             onClick={() => onSelectTicket && onSelectTicket(event.ticketNo!)}
-                            className="font-mono text-blue-300 font-bold hover:underline cursor-pointer bg-blue-950/50 px-1.5 py-0.5 rounded border border-blue-800/60 flex items-center gap-1"
+                            className="font-mono text-blue-700 font-bold hover:underline cursor-pointer bg-blue-50 px-1.5 py-0.5 rounded border border-blue-300 flex items-center gap-1"
                           >
                             <span>{event.ticketNo}</span>
                             <ExternalLink className="w-2.5 h-2.5" />
@@ -736,12 +736,12 @@ export function AssetTimelineView({
                               url: event.document?.fileUrl || event.document?.dataUrl,
                               raw: event.document
                             })}
-                            className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-rose-500/10 hover:bg-rose-500/20 text-rose-300 border border-rose-500/30 text-xs font-medium transition cursor-pointer"
+                            className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-300 text-xs font-medium transition cursor-pointer"
                             title={language === 'ar' ? 'معاينة وثيقة طلب الصيانة المرفقة' : 'Preview attached request document'}
                           >
-                            <FileText className="w-3.5 h-3.5 text-rose-400" />
+                            <FileText className="w-3.5 h-3.5 text-rose-700" />
                             <span className="truncate max-w-[140px] font-mono text-[11px]">{event.document.fileName || 'Doc.pdf'}</span>
-                            <Eye className="w-3 h-3 text-rose-400 ml-0.5" />
+                            <Eye className="w-3 h-3 text-rose-700 ml-0.5" />
                           </button>
                         </div>
                       )}
@@ -749,7 +749,7 @@ export function AssetTimelineView({
 
                     {/* Technician Notes (if available) */}
                     {event.notes && (
-                      <div className="text-[11px] text-slate-300 bg-slate-950/50 p-2.5 rounded-xl border border-slate-800/80 leading-relaxed font-sans">
+                      <div className="text-[11px] text-slate-700 bg-slate-100 p-2.5 rounded-xl border border-slate-200 leading-relaxed font-sans">
                         <span className="text-slate-500 font-semibold">{language === 'ar' ? 'ملاحظات فنية: ' : 'Technical Notes: '}</span>
                         {event.notes}
                       </div>

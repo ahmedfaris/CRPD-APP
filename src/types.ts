@@ -40,7 +40,20 @@ export type PriorityStars = 1 | 2 | 3; // 1 = Low (★☆☆), 2 = Medium (★�
 
 export type TicketPriority = 'Low' | 'Medium' | 'High' | 'Critical';
 
-export type TicketStage = 'New' | 'Triaged' | 'In Progress' | 'Pending Review' | 'Resolved' | 'Closed';
+/** Key of a stage in ticket_stages. The six built-in keys always exist; admins may add others. */
+export type TicketStage = 'New' | 'Triaged' | 'In Progress' | 'Pending Review' | 'Resolved' | 'Closed' | (string & {});
+
+export interface TicketStageDef {
+  id: number;
+  key: string;
+  nameEn: string;
+  nameAr: string;
+  color: string;
+  status: TicketStatus;
+  sortOrder: number;
+  isSystem: boolean;
+  ticketCount?: number;
+}
 
 export type TicketStatus = 'New' | 'Open' | 'In Progress' | 'Pending Customer' | 'Resolved' | 'Closed';
 
@@ -303,8 +316,6 @@ export interface SystemSettings {
   slaCriticalHours: number; // default: 4
   slaMediumHours: number; // default: 24
   slaLowHours: number; // default: 48
-  serilogApiUrl?: string; // external serilog API URL
-  serilogApiKey?: string; // external serilog API Key
 }
 
 export type TicketCategory = 

@@ -2,7 +2,7 @@
 import { Response } from 'express';
 import { AuthRequest } from '../../middleware/auth.ts';
 import { db } from '../../db/index.ts';
-import { maintenance, assets, tickets, users, electronicDevices } from '../../db/schema.ts';
+import { maintenance, assets, tickets, ticketHistory, electronicDevices } from '../../db/schema.ts';
 import { eq, desc, and } from 'drizzle-orm';
 import { logger } from '../utils/logger.ts';
 import { TicketRequestFileService } from '../services/ticketRequestFileService.ts';
@@ -240,6 +240,15 @@ export async function insertMaintenanceRecord(assetId: number, values: Record<st
   return inserted;
 }
 
+/** Show a change to the asset's maintenance record in the history of its ticket. */
+async function noteOnTicket(record: any, actor: { uid: string; fullName: string; role: string; userType: string }, action: string) {
+  if (!record.ticketId) return;
+  await db.insert(ticketHistory).values({
+    ticketId: record.ticketId, ticketNo: record.ticketNo, actorId: actor.uid, actorName: actor.fullName,
+    actorRole: actor.role, actorUserType: actor.userType, action, details: `${record.maintenanceType}: ${record.status}`,
+  } as any);
+}
+
 export class MaintenanceController {
   private static getActor(req: AuthRequest) {
     if (req.user) {
@@ -377,8 +386,15 @@ export class MaintenanceController {
       }
 
       const inserted = await insertMaintenanceRecord(Number(assetId), read.values, { uid: actor.uid || actor.id, fullName: actor.fullName }, docString);
-      if (ticketId && !isNaN(Number(ticketId))) {
-        await db.update(maintenance).set({ ticketId: Number(ticketId) }).where(eq(maintenance.id, inserted.id));
+      // Link the record to its ticket (the UI knows tickets by number).
+      const ticketNo = read.values.ticketNo;
+      const [ticket] = ticketNo
+        ? await db.select({ id: tickets.id }).from(tickets).where(eq(tickets.ticketNo, ticketNo)).limit(1)
+        : (Number.isInteger(Number(ticketId)) && Number(ticketId) > 0
+          ? await db.select({ id: tickets.id }).from(tickets).where(eq(tickets.id, Number(ticketId))).limit(1) : []);
+      if (ticket) {
+        await db.update(maintenance).set({ ticketId: ticket.id }).where(eq(maintenance.id, inserted.id));
+        await noteOnTicket({ ...inserted, ticketId: ticket.id }, actor, 'Maintenance record added');
       }
 
       logger.information('Maintenance record created: ID {Id} for Asset {AssetId} by {Requester}', {
@@ -423,6 +439,12 @@ export class MaintenanceController {
       const merged = { ...current, ...updates, partsUsed: updates.partsUsed ?? current.partsUsed, laborCost: read.values.laborCost ?? current.laborCost };
       Object.assign(updates, finalizeRecord(merged, read.values));
       updates.updatedAt = new Date();
+      // Another ticket number links the record to that ticket.
+      if (read.values.ticketNo !== undefined && read.values.ticketNo !== current.ticketNo) {
+        const [ticket] = read.values.ticketNo
+          ? await db.select({ id: tickets.id }).from(tickets).where(eq(tickets.ticketNo, read.values.ticketNo)).limit(1) : [];
+        updates.ticketId = ticket?.id ?? null;
+      }
 
       const [updated] = await db.update(maintenance)
         .set(updates)
@@ -433,7 +455,9 @@ export class MaintenanceController {
         return res.status(404).json({ success: false, error: 'Maintenance record not found' });
       }
       await syncDeviceStatus(updated.assetId);
+      await noteOnTicket(updated, MaintenanceController.getActor(req), 'Maintenance record updated');
 
+      logger.information('Maintenance record {Id} updated for asset {AssetId} by {User}', { Id: updated.id, AssetId: updated.assetId, TicketNo: updated.ticketNo, Status: updated.status, User: req.user?.email, Action: 'MaintenanceUpdated' });
       res.json({ success: true, data: updated });
     } catch (err: any) {
       logger.error('Error updating maintenance record: {Error}', { Error: err.message });
@@ -456,6 +480,7 @@ export class MaintenanceController {
         return res.status(404).json({ success: false, error: 'Maintenance record not found' });
       }
       await syncDeviceStatus(deleted.assetId);
+      logger.warning('Maintenance record {Id} of asset {AssetId} deleted by {User}', { Id: id, AssetId: deleted.assetId, User: req.user?.email, Action: 'MaintenanceDeleted' });
       res.json({ success: true, message: `Maintenance record #${id} removed` });
     } catch (err: any) {
       logger.error('Error deleting maintenance record: {Error}', { Error: err.message });

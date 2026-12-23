@@ -35,8 +35,6 @@ export const DEFAULT_SYSTEM_SETTINGS: SystemSettings = {
   slaCriticalHours: 4,
   slaMediumHours: 24,
   slaLowHours: 48,
-  serilogApiUrl: 'https://api.seq.external-server.com',
-  serilogApiKey: '',
 };
 
 export const INITIAL_TEAMS: SupportTeam[] = [

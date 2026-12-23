@@ -1002,8 +1002,8 @@ router.get('/letters', h(async (ctx, req, res) => {
   if (p.contactId) add('l.contact_id = ?', int(p.contactId, 'Contact'));
   if (p.caseId) add('l.case_id = ?', int(p.caseId, 'Case'));
   if (p.unitId) add('l.unit_id = ANY(?::int[])', descendants(ctx, int(p.unitId, 'Unit', true)!));
-  if (p.from) add(`coalesce(l.archived_at, l.created_at) >= (?::date AT TIME ZONE 'Asia/Baghdad')`, day(p.from, 'From'));
-  if (p.to) add(`coalesce(l.archived_at, l.created_at) < ((?::date + 1) AT TIME ZONE 'Asia/Baghdad')`, day(p.to, 'To'));
+  if (p.from) add(`coalesce(l.archived_at, l.created_at) >= (?::date::timestamp AT TIME ZONE 'Asia/Baghdad')`, day(p.from, 'From'));
+  if (p.to) add(`coalesce(l.archived_at, l.created_at) < ((?::date + 1)::timestamp AT TIME ZONE 'Asia/Baghdad')`, day(p.to, 'To'));
   if (p.holderUid) add(`l.id IN (SELECT letter_id FROM las_referrals WHERE to_uid = ? AND status IN ('Pending','Accepted'))`, str(p.holderUid, 'Holder', 100));
   if (p.reportKind) add('l.id IN (SELECT letter_id FROM las_report_details WHERE report_kind = ?)', oneOf(p.reportKind, 'Report kind', REPORT_KINDS));
   if (p.overdue === '1') { params.push(baghdadToday()); where.push(`l.due_date < $${params.length}::date AND l.status IN ('Registered','Referred','In progress')`); }

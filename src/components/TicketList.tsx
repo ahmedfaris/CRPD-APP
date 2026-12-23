@@ -27,8 +27,14 @@ import {
   Server,
   Image as ImageIcon,
   Building2,
-  HardDrive
+  HardDrive,
+  LayoutList,
+  Columns3,
+  Settings2
 } from 'lucide-react';
+import { TicketKanban } from './TicketKanban';
+import { TicketStagesModal } from './TicketStagesManager';
+import { stageColor, stageLabel } from '../utils/ticketStages';
 
 interface TicketListProps {
   onSelectTicket: (ticket: Ticket) => void;
@@ -37,7 +43,7 @@ interface TicketListProps {
 }
 
 export function TicketList({ onSelectTicket, onOpenCreate, onNavigateToDashboard }: TicketListProps) {
-  const { tickets, refreshTickets, isLoadingTickets } = useTickets();
+  const { tickets, refreshTickets, isLoadingTickets, stages, updateTicketStage } = useTickets();
   const { currentUser, isAgent, isOperationalUser, isTechnicalUser, isAdmin, hasPermission, users } = useAuth();
   const { getAllDepartments } = useOrg();
   const { devices } = useDevices();
@@ -48,6 +54,16 @@ export function TicketList({ onSelectTicket, onOpenCreate, onNavigateToDashboard
 
   // Any user can create tickets; all submitted tickets are sent to Technical Teams
   const canCreate = Boolean(currentUser);
+
+  // List or board; the choice is remembered on this device.
+  const [viewMode, setViewMode] = useState<'list' | 'board'>(() => {
+    try { return localStorage.getItem('tickets_view') === 'board' ? 'board' : 'list'; } catch { return 'list'; }
+  });
+  const chooseView = (mode: 'list' | 'board') => {
+    setViewMode(mode);
+    try { localStorage.setItem('tickets_view', mode); } catch { /* not remembered */ }
+  };
+  const [showStages, setShowStages] = useState(false);
 
   const [searchTerm, setSearchTerm] = useState('');
   const [typeFilter, setTypeFilter] = useState<string>('all');
@@ -328,7 +344,8 @@ export function TicketList({ onSelectTicket, onOpenCreate, onNavigateToDashboard
       if (typeFilter !== 'all' && ticket.ticketType !== typeFilter) return false;
 
       // Status
-      if (statusFilter !== 'all' && ticket.status !== statusFilter) return false;
+      if (statusFilter.startsWith('stage:')) { if ((ticket.stage || 'New') !== statusFilter.slice(6)) return false; }
+      else if (statusFilter !== 'all' && ticket.status !== statusFilter) return false;
 
       // Priority
       if (priorityFilter !== 'all' && ticket.priority !== priorityFilter) return false;
@@ -462,22 +479,6 @@ export function TicketList({ onSelectTicket, onOpenCreate, onNavigateToDashboard
     }
   };
 
-  const getStageBadge = (stage?: string, status?: string) => {
-    const val = stage || status || 'New';
-    if (language === 'ar') {
-      switch (val) {
-        case 'New': return 'جديد (New)';
-        case 'Triaged': return 'تم الفرز (Triaged)';
-        case 'In Progress': return 'قيد المعالجة (In Progress)';
-        case 'Pending Review': return 'بانتظار المراجعة (Pending)';
-        case 'Resolved': return 'تم الحل (Resolved)';
-        case 'Closed': return 'مغلق (Closed)';
-        default: return val;
-      }
-    }
-    return val;
-  };
-
   const getTicketTypeLabel = (type?: string) => {
     if (!type) return language === 'ar' ? 'بلاغ دعم فني' : 'Support Ticket';
     if (language === 'ar') {
@@ -606,6 +607,9 @@ export function TicketList({ onSelectTicket, onOpenCreate, onNavigateToDashboard
               <option value="Pending Customer">{language === 'ar' ? 'بانتظار المستخدم' : 'Pending User'}</option>
               <option value="Resolved">{language === 'ar' ? 'تم الحل (Resolved)' : 'Resolved'}</option>
               <option value="Closed">{language === 'ar' ? 'مغلق (Closed)' : 'Closed'}</option>
+              <optgroup label={language === 'ar' ? 'حسب المرحلة' : 'By stage'}>
+                {stages.map(s => <option key={s.key} value={`stage:${s.key}`}>{language === 'ar' ? s.nameAr : s.nameEn}</option>)}
+              </optgroup>
             </select>
           </div>
 
@@ -788,6 +792,19 @@ export function TicketList({ onSelectTicket, onOpenCreate, onNavigateToDashboard
             >
               <RefreshCw className={`w-4 h-4 text-blue-600 ${isLoadingTickets ? 'animate-spin' : ''}`} />
             </button>
+            <div role="group" aria-label={language === 'ar' ? 'طريقة العرض' : 'View'} className="flex rounded-xl border border-slate-300 bg-white overflow-hidden mx-1">
+              {([['list', LayoutList, 'قائمة', 'List'], ['board', Columns3, 'Kanban', 'Kanban']] as const).map(([mode, Icon, labelAr, labelEn]) => (
+                <button key={mode} type="button" data-view={mode} aria-pressed={viewMode === mode} onClick={() => chooseView(mode)}
+                  className={`flex items-center gap-1.5 px-3 py-2 text-xs font-bold cursor-pointer ${viewMode === mode ? 'bg-blue-600 text-white' : 'text-slate-700 hover:bg-slate-100'}`}>
+                  <Icon className="w-4 h-4" />{language === 'ar' ? labelAr : labelEn}
+                </button>
+              ))}
+            </div>
+            {isAdmin && viewMode === 'board' && (
+              <button type="button" data-role="manage-stages" onClick={() => setShowStages(true)} className="flex items-center gap-1.5 px-3 py-2 text-xs font-bold text-slate-700 bg-white hover:bg-slate-100 border border-slate-300 rounded-xl cursor-pointer">
+                <Settings2 className="w-4 h-4" />{language === 'ar' ? 'إدارة المراحل' : 'Manage stages'}
+              </button>
+            )}
           </div>
 
           <div className="flex items-center space-x-3 rtl:space-x-reverse">
@@ -834,6 +851,9 @@ export function TicketList({ onSelectTicket, onOpenCreate, onNavigateToDashboard
               {language === 'ar' ? 'إعادة ضبط كافة الفلاتر' : 'Reset all filters'}
             </button>
           </div>
+        ) : viewMode === 'board' ? (
+          <TicketKanban tickets={filteredTickets} stages={stages} canMove={isTech} language={language} onSelect={onSelectTicket}
+            onMove={(t, stage) => { if (currentUser) void updateTicketStage(t.id, stage, currentUser); }} slaIndicator={getSlaIndicator} />
         ) : (
           <div className="divide-y divide-slate-100">
             {filteredTickets.map((ticket) => {
@@ -876,8 +896,8 @@ export function TicketList({ onSelectTicket, onOpenCreate, onNavigateToDashboard
                       </div>
 
                       {/* Stage Badge */}
-                      <span className="px-3 py-1 rounded-lg text-xs sm:text-sm font-bold bg-blue-100 text-blue-800 border border-blue-200">
-                        {getStageBadge(ticket.stage, ticket.status)}
+                      <span className={`px-3 py-1 rounded-lg text-xs sm:text-sm font-bold border ${stageColor(stages.find(s => s.key === (ticket.stage || 'New'))?.color).badge}`}>
+                        {stageLabel(stages, ticket.stage, language)}
                       </span>
 
                       {/* Target System if applicable */}
@@ -975,6 +995,7 @@ export function TicketList({ onSelectTicket, onOpenCreate, onNavigateToDashboard
           </div>
         )}
       </div>
+      {showStages && <TicketStagesModal onClose={() => setShowStages(false)} />}
     </div>
   );
 }

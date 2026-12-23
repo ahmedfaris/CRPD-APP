@@ -7,7 +7,7 @@ import fs from 'fs';
 import path from 'path';
 
 const [FIX, HOT] = process.argv.slice(2);
-const B = 'http://localhost:3000';
+const B = process.env.BASE || 'http://localhost:3000';
 const PW = 'Str0ng!Passw0rd26';
 let pass = 0, fail = 0;
 const check = (n, c, e = '') => { if (c) { pass++; console.log('PASS', n); } else { fail++; console.log('FAIL', n, typeof e === 'string' ? e : JSON.stringify(e).slice(0, 400)); } };

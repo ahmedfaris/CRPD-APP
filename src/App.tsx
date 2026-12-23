@@ -242,7 +242,7 @@ function AppContent() {
       );
     }
     return (
-      <div className="min-h-screen bg-slate-950 text-slate-100 flex flex-col font-sans" dir={dir}>
+      <div className="min-h-screen bg-slate-100 text-slate-900 flex flex-col font-sans" dir={dir}>
         <MetroNavbar 
           currentApp="devices" 
           onSelectApp={setCurrentApp} 

@@ -377,8 +377,8 @@ router.post('/notifications/read', h(async (ctx, req, res) => {
 async function visibleLetters(ctx: Ctx, from: string | null, to: string | null, unitId: number | null) {
   const params: any[] = [];
   const where = [accessPrefilter(ctx, params), 'l.number IS NOT NULL'];
-  if (from) { params.push(from); where.push(`l.archived_at >= ($${params.length}::date AT TIME ZONE 'Asia/Baghdad')`); }
-  if (to) { params.push(to); where.push(`l.archived_at < (($${params.length}::date + 1) AT TIME ZONE 'Asia/Baghdad')`); }
+  if (from) { params.push(from); where.push(`l.archived_at >= ($${params.length}::date::timestamp AT TIME ZONE 'Asia/Baghdad')`); }
+  if (to) { params.push(to); where.push(`l.archived_at < (($${params.length}::date + 1)::timestamp AT TIME ZONE 'Asia/Baghdad')`); }
   if (unitId) { params.push(descendants(ctx, unitId)); where.push(`l.unit_id = ANY($${params.length}::int[])`); }
   const rows = await q<any>(`${LETTER_SELECT} WHERE ${where.join(' AND ')} ORDER BY l.archived_at, l.id`, params);
   return rows.filter(r => canView(ctx, r));
@@ -472,8 +472,8 @@ router.get('/audit', h(async (ctx, req, res) => {
   if (p.record) add('record_number ILIKE ?', `%${str(p.record, 'Record', 80)}%`);
   if (p.action) add('action = ?', str(p.action, 'Action', 60));
   if (p.ip) add('client_ip = ?', str(p.ip, 'IP', 60));
-  if (p.from) add(`ts >= (?::date AT TIME ZONE 'Asia/Baghdad')`, day(p.from, 'From'));
-  if (p.to) add(`ts < ((?::date + 1) AT TIME ZONE 'Asia/Baghdad')`, day(p.to, 'To'));
+  if (p.from) add(`ts >= (?::date::timestamp AT TIME ZONE 'Asia/Baghdad')`, day(p.from, 'From'));
+  if (p.to) add(`ts < ((?::date + 1)::timestamp AT TIME ZONE 'Asia/Baghdad')`, day(p.to, 'To'));
   // An auditor reads the log of the scope assigned to them (their units' codes).
   if (!ctx.isSysAdmin) add('unit_code = ANY(?::text[])', auditorUnits.map(id => ctx.units.get(id)!.code));
   const limit = Math.min(int(p.limit, 'Limit') || 200, 1000);

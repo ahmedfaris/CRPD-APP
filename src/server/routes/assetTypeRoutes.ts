@@ -12,7 +12,7 @@ const router = Router();
 
 export const ASSET_TYPE_ICONS = [
   'computer', 'laptop', 'printer', 'monitor', 'scanner', 'fingerprint', 'server', 'router', 'switch',
-  'wifi', 'phone', 'tablet', 'camera', 'projector', 'storage', 'ups', 'keyboard', 'device',
+  'wifi', 'phone', 'tablet', 'camera', 'projector', 'storage', 'ups', 'keyboard', 'nfc', 'device',
 ] as const;
 const CATEGORIES = ['electronic', 'network'];
 
@@ -151,6 +151,7 @@ router.put('/:id', requireAuth, requireDeviceManager, async (req: AuthRequest, r
       .set({ ...read.values, description: read.values.description ?? current.description, updatedAt: new Date() })
       .where(eq(assetTypes.id, id))
       .returning();
+    logger.information('Asset type updated: {Type} by {User}', { Type: updated.nameEn, User: req.user?.email, Action: 'AssetTypeUpdated' });
     res.json({ success: true, data: { ...updated, deviceCount: await usageCount(updated.key) } });
   } catch (err: any) {
     logger.error('Failed to update asset type: {Error}', { Error: err.message });
@@ -173,6 +174,7 @@ router.delete('/:id', requireAuth, requireDeviceManager, async (req: AuthRequest
       return res.status(409).json({ success: false, error: `${used} device(s) use this type. Deactivate it instead of deleting.` });
     }
     await db.delete(assetTypes).where(eq(assetTypes.id, id));
+    logger.warning('Asset type deleted: {Type} by {User}', { Type: current.nameEn, User: req.user?.email, Action: 'AssetTypeDeleted' });
     res.json({ success: true });
   } catch (err: any) {
     logger.error('Failed to delete asset type: {Error}', { Error: err.message });

@@ -17,6 +17,8 @@ interface DeviceContextType {
   fetchDevices: (filters?: DeviceFilters) => Promise<void>;
   fetchMaintenanceRecords: (params?: { assetId?: number | string; ticketId?: number | string }) => Promise<void>;
   addDevice: (device: Partial<ElectronicDevice>) => Promise<{ success: boolean; data?: ElectronicDevice; error?: string }>;
+  /** Register several assets that differ only in serial: copies of an asset, or of the form values. */
+  addDevicesBulk: (serials: string[], from: { sourceId: string | number } | { device: Partial<ElectronicDevice> }) => Promise<{ success: boolean; data?: ElectronicDevice[]; error?: string }>;
   updateDevice: (id: string | number, device: Partial<ElectronicDevice>) => Promise<{ success: boolean; data?: ElectronicDevice; error?: string }>;
   transferDepartment: (id: string | number, newDepartment: string, reason?: string, newDepartmentAr?: string) => Promise<{ success: boolean; error?: string }>;
   addMaintenanceRecord: (id: string | number, record: Omit<DeviceMaintenanceItem, 'id'>) => Promise<{ success: boolean; error?: string }>;
@@ -260,6 +262,22 @@ export function DeviceProvider({ children }: { children: ReactNode }) {
         }
       }
       return { success: false, error: await readApiError(res) };
+    } catch (e: any) {
+      return { success: false, error: e?.message || 'Network error: could not reach the server.' };
+    }
+  };
+
+  const addDevicesBulk: DeviceContextType['addDevicesBulk'] = async (serials, from) => {
+    try {
+      const res = await fetch('/api/devices/bulk', { method: 'POST', headers: authHeaders(true), body: JSON.stringify({ serials, ...from }) });
+      if (!res.ok) return { success: false, error: await readApiError(res) };
+      const added = ((await res.json()).data || []).map(enrichDevice) as ElectronicDevice[];
+      setDevices(prev => {
+        const next = [...added, ...prev];
+        saveToStorage(next);
+        return next;
+      });
+      return { success: true, data: added };
     } catch (e: any) {
       return { success: false, error: e?.message || 'Network error: could not reach the server.' };
     }
@@ -550,6 +568,7 @@ export function DeviceProvider({ children }: { children: ReactNode }) {
       fetchDevices,
       fetchMaintenanceRecords,
       addDevice,
+      addDevicesBulk,
       updateDevice,
       transferDepartment,
       addMaintenanceRecord,
